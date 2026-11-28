@@ -197,6 +197,37 @@ shows `stopped`, a separately confirmed **Delete stopped results** action can
 remove that run's local saved-result directory; the small GUI status record is
 retained for audit purposes.
 
+### Live and Data pages
+
+The GUI has two read-only pages, linked from the navigation bar at the top
+of every page. Both only read files the runner already writes; they never use
+the CTA port, I2C bus, or valve.
+
+* **Live** (`/live`) appears while a test is running. Every 5 seconds it shows
+  schedule progress (percent, phase, next event, remaining time), current
+  operational state and power (labelled element, compressor, or idle), energy
+  used and EnergyTake, the open water draw, CTA command results and link NAK
+  counts, and warnings when power or OpState data stop arriving. Charts show
+  stepped real power over an operational-state band, outlet/inlet/ambient
+  temperature and flow during draws, and EnergyTake, on one Pacific-time axis
+  with event markers. Drag to zoom; double-click to reset. When the test ends,
+  the page links to that run on the Data page.
+* **Data** (`/data`) lists this station's saved runs
+  (`saved_data/conformance_runs/WH-<n>/`) newest first, with a name filter.
+  Opening a run (linkable as `/data?run=<run name>`) shows the same charts and
+  statistics, its water draws (including FHR release triggers and the outlet
+  temperature check), its PNG plots, and downloads for its CSV files and
+  `conformance_test_report.xlsx`.
+
+Water temperature appears only during draws, because the outlet sensor is
+read only while a draw is running. Power rows are written on changes of 40 W
+or more and at least every 60 seconds.
+
+Polling from these pages does not reset the GUI's 168-hour idle timeout, so a
+forgotten browser tab does not keep the GUI running. Charts use uPlot 1.6.32,
+vendored in `software/gui/static/` (see its README) so the pages work through
+the SSH tunnel without internet access.
+
 Validate the schedule without accessing hardware:
 
 ```bash

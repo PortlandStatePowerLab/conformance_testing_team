@@ -57,6 +57,10 @@
     .run-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
     .danger { color: white; background: #cf222e; border: 1px solid #a40e26; border-radius: .3rem; font-weight: 700; }
     .danger:hover { background: #a40e26; }
+    nav.pages { display: flex; gap: 1.25rem; align-items: center; margin: -0.5rem 0 1rem; font-weight: 600; }
+    nav.pages a { text-decoration: none; color: #596579; padding: .25rem 0; border-bottom: 2px solid transparent; }
+    nav.pages a.current { color: #172033; border-bottom-color: #0969da; }
+    nav.pages a.live::before { content: "● "; color: #cf222e; }
     dialog { border: 0; border-radius: .75rem; padding: 1.5rem; max-width: 34rem; box-shadow: 0 8px 30px #0005; }
     dialog::backdrop { background: #0008; }
     .dialog-actions { display: flex; justify-content: flex-end; gap: .75rem; margin-top: 1.25rem; }
@@ -76,6 +80,11 @@
 </head>
 <body>
 <main>
+  <nav class="pages">
+    <a href="/" class="current">Schedule</a>
+    <a href="/live" id="nav-live" class="live" hidden>Live</a>
+    <a href="/data">Data</a>
+  </nav>
   <h1>Conformance Test Schedule</h1>
   <div class="muted">Author CTA commands and water draws separately. Python combines and validates one canonical CSV.</div>
   <div class="status server-status">
@@ -704,6 +713,9 @@ function clockText(seconds) {
 
 function renderRun(run) {
   activeRun = run;
+  // The Live page link is shown only while a test is running.
+  document.querySelector("#nav-live").hidden =
+    !run || !["launching", "initializing", "running", "stopping", "finalizing", "generating_outputs", "publishing_results"].includes(run.state);
   if (!run) { runStatus.hidden = true; updateWorkflowState(); return; }
   runStatus.hidden = false;
   runStatus.className = `status ${run.state || ""}`;
