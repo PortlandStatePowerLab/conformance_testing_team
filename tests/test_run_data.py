@@ -168,6 +168,24 @@ class RunDataTests(unittest.TestCase):
         times = [point[0] for point in load_run(self.run).series["hot_temp_f"]]
         self.assertEqual(times, sorted(times))
 
+    def test_doe_draw_values_use_samples_from_fifteen_seconds(self):
+        write(self.run / "orchestrator_events.csv", ORCHESTRATOR_COLUMNS, [
+            dict(timestamp_pacific=ts(10), event_id="fhr_1", event="water_draw_started", status="started", details="{}"),
+        ])
+        samples = [(0, "80", "58"), (10, "126", "58"), (15, "120", "57"), (20, "124", "59"), (30, "110", "58")]
+        write(self.run / "fhr_1.csv", WATER_COLUMNS, [
+            dict(event_id="fhr_1", timestamp_pacific=ts(10, second), draw_elapsed_seconds=str(second),
+                 status="drawing", hot_temp_f=hot, cold_temp_f=cold, accumulated_volume_gal=str(second / 20))
+            for second, hot, cold in samples
+        ] + [dict(event_id="fhr_1", timestamp_pacific=ts(10, 31), status="completed",
+                  stop_reason="temperature_threshold_reached", accumulated_volume_gal="1.55", hot_temp_f="110")])
+        draw = load_run(self.run).statistics()["draws"][0]
+        self.assertEqual(draw["t_max_f"], 124.0)   # 126 F at 10 s is before DOE recording starts
+        self.assertEqual(draw["t_min_f"], 110.0)
+        self.assertAlmostEqual(draw["t_del_f"], (120 + 124 + 110) / 3)
+        self.assertAlmostEqual(draw["inlet_avg_f"], (57 + 59 + 58) / 3)
+        self.assertEqual(draw["volume_gal"], 1.55)
+
     def test_empty_directory_is_not_an_error(self):
         stats = load_run(self.run).statistics()
         self.assertIsNone(stats["elapsed_seconds"])

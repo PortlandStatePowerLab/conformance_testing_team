@@ -329,7 +329,10 @@ function renderDraws(tbody, draws) {
     el("td", {text: fmtTime(draw.start, true)}),
     el("td", {text: fmtDuration(draw.duration_seconds)}),
     el("td", {text: fmtNum(draw.volume_gal, 2, "gal")}),
-    el("td", {text: fmtNum(draw.peak_hot_f, 1, "°F")}),
+    el("td", {text: fmtNum(draw.t_max_f, 1, "°F")}),
+    el("td", {text: fmtNum(draw.t_min_f, 1, "°F")}),
+    el("td", {text: fmtNum(draw.t_del_f, 1, "°F")}),
+    el("td", {text: fmtNum(draw.inlet_avg_f, 1, "°F")}),
     el("td", {text: label(draw.stop_reason) || (draw.end ? draw.result : "drawing")}),
     el("td", {}, releaseText(draw)),
   )));

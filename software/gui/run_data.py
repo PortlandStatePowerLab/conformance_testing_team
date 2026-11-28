@@ -24,6 +24,8 @@ from software.reporting.fhr_release_check import early_outlet_peak_f
 from software.runtime.first_cut_out_release import ELEMENT_ON_WATTS
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
+# DOE first-hour rating records outlet temperature from 15 s after a draw starts.
+DOE_SAMPLE_START_SECONDS = 15.0
 COMPRESSOR_MIN_WATTS = 100.0
 POWER_STALE_SECONDS = 150.0
 STATE_STALE_SECONDS = 120.0
@@ -187,6 +189,9 @@ class RunData:
             "volume_gal": None, "peak_hot_f": None, "last_hot_f": None, "last_flow_gpm": None,
             "stop_reason": None, "release": None, "temp_drop_f": None, "target_volume_gal": None,
             "first_sample": None, "last_sample": None,
+            # DOE per-draw values, from samples at or after 15 s into the draw.
+            "t_max_f": None, "t_min_f": None, "_hot_sum": 0.0, "_hot_count": 0,
+            "_inlet_sum": 0.0, "_inlet_count": 0,
         })
 
     def _power(self, row: dict[str, str]) -> None:
@@ -264,6 +269,17 @@ class RunData:
         if hot is not None:
             draw["last_hot_f"] = hot
             draw["peak_hot_f"] = hot if draw["peak_hot_f"] is None else max(draw["peak_hot_f"], hot)
+        elapsed = _number(row.get("draw_elapsed_seconds"))
+        if elapsed is not None and elapsed >= DOE_SAMPLE_START_SECONDS:
+            if hot is not None:
+                draw["t_max_f"] = hot if draw["t_max_f"] is None else max(draw["t_max_f"], hot)
+                draw["t_min_f"] = hot  # the reading when the draw ends
+                draw["_hot_sum"] += hot
+                draw["_hot_count"] += 1
+            inlet = _number(row.get("cold_temp_f"))
+            if inlet is not None:
+                draw["_inlet_sum"] += inlet
+                draw["_inlet_count"] += 1
 
     # -- output ------------------------------------------------------------
 
@@ -330,6 +346,10 @@ class RunData:
             "event_id", "draw_type", "start", "end", "result", "volume_gal", "peak_hot_f",
             "last_hot_f", "last_flow_gpm", "stop_reason", "release", "temp_drop_f", "target_volume_gal")}
         summary["duration_seconds"] = None if start is None or end is None else end - start
+        summary["t_max_f"] = draw["t_max_f"]
+        summary["t_min_f"] = draw["t_min_f"]
+        summary["t_del_f"] = draw["_hot_sum"] / draw["_hot_count"] if draw["_hot_count"] else None
+        summary["inlet_avg_f"] = draw["_inlet_sum"] / draw["_inlet_count"] if draw["_inlet_count"] else None
         release = draw.get("release")
         if release and release.get("trigger") == "element_cut_out":
             summary["early_outlet_peak_f"] = early_outlet_peak_f(self.directory / f"{draw['event_id']}.csv")
