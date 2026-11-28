@@ -70,6 +70,8 @@ GUI_DIRECTORY = Path(__file__).resolve().parent
 SOFTWARE_DIRECTORY = GUI_DIRECTORY.parent
 DEFAULT_SCHEDULE_DIRECTORY = GUI_DIRECTORY / "gui_schedules"
 EDITOR_PATH = GUI_DIRECTORY / "templates" / "schedule_gui.html"
+STATIC_DIRECTORY = GUI_DIRECTORY / "static"
+STATIC_CONTENT_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
 SAFE_SCHEDULE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
 STATION_HOSTNAME = re.compile(r"WH[-_]?station[-_]?(\d+)\Z", re.IGNORECASE)
 MAX_REQUEST_BYTES = 1_000_000
@@ -570,12 +572,26 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
         self.server.last_http_activity = time.monotonic()
 
     def _json(self, status: HTTPStatus, payload: Any) -> None:
-        body = json.dumps(payload).encode("utf-8")
+        self._send_bytes(status, json.dumps(payload).encode("utf-8"), "application/json; charset=utf-8")
+
+    def _send_bytes(self, status: HTTPStatus, body: bytes, content_type: str) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_static(self, name: str) -> None:
+        """Serve one vendored file directly inside STATIC_DIRECTORY by exact name."""
+        allowed = {
+            path.name: path for path in STATIC_DIRECTORY.iterdir()
+            if path.is_file() and path.suffix in STATIC_CONTENT_TYPES
+        } if STATIC_DIRECTORY.is_dir() else {}
+        path = allowed.get(name)
+        if path is None:
+            self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+            return
+        self._send_bytes(HTTPStatus.OK, path.read_bytes(), STATIC_CONTENT_TYPES[path.suffix])
 
     def _request_json(self) -> dict[str, Any]:
         try:
@@ -679,6 +695,9 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+        if self.path.startswith("/static/"):
+            self._send_static(unquote(self.path[len("/static/"):]))
             return
         if self.path == "/api/schedules":
             self._json(
