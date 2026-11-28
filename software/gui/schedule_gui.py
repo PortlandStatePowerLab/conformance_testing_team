@@ -47,7 +47,9 @@ try:
         run_preflight,
     )
     from software.cta.wh_information import read_wh_information
-    from software.gui.run_data import RunData
+    from software.gui.run_data import RunData, load_run
+    from software.gui.run_results import DOWNLOAD_TYPES, list_runs, run_directory as saved_run_directory, run_file, run_files
+    from software.station.station_identity import station_results_directory
 except ImportError:
     from software.cta.cta_operational_states import EXPECTED_STATES_BY_ACTION
     from software.scheduling.schedule_parser import (
@@ -65,7 +67,9 @@ except ImportError:
         run_preflight,
     )
     from software.cta.wh_information import read_wh_information
-    from software.gui.run_data import RunData
+    from software.gui.run_data import RunData, load_run
+    from software.gui.run_results import DOWNLOAD_TYPES, list_runs, run_directory as saved_run_directory, run_file, run_files
+    from software.station.station_identity import station_results_directory
 
 
 GUI_DIRECTORY = Path(__file__).resolve().parent
@@ -75,6 +79,7 @@ EDITOR_PATH = GUI_DIRECTORY / "templates" / "schedule_gui.html"
 STATIC_DIRECTORY = GUI_DIRECTORY / "static"
 PAGE_PATHS = {
     "/live": GUI_DIRECTORY / "templates" / "live.html",
+    "/data": GUI_DIRECTORY / "templates" / "data.html",
 }
 STATIC_CONTENT_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
 SAFE_SCHEDULE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
@@ -624,6 +629,11 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
     run_directory = DEFAULT_RUN_DIRECTORY
     preflight_receipts: dict[str, float] = {}
     live_cache = LiveRunCache()
+    results_root = SOFTWARE_DIRECTORY.parent / "saved_data" / "conformance_runs"
+
+    def _results_directory(self) -> Path:
+        """This station's saved results, as the runner names them (WH-<n>)."""
+        return station_results_directory(self.results_root, self.hostname)
 
     def _record_http_activity(self) -> None:
         self.server.last_http_activity = time.monotonic()
@@ -637,6 +647,38 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_results(self, path: str) -> None:
+        results = self._results_directory()
+        if path == "/api/results":
+            run = current_run(self.run_directory)
+            active = run.get("result_directory") if run and run.get("state") in ACTIVE_RUN_STATES else None
+            self._json(HTTPStatus.OK, {
+                "station_directory": results.name,
+                "runs": list_runs(results, exclude=Path(active) if active else None),
+            })
+            return
+        parts = [unquote(part) for part in path[len("/api/results/"):].split("/")]
+        directory = saved_run_directory(results, parts[0]) if parts and parts[0] else None
+        if directory is None:
+            self._json(HTTPStatus.NOT_FOUND, {"error": "run not found"})
+            return
+        if parts[1:] == ["data"]:
+            data = load_run(directory)
+            appended, _ = data.points_since(None)
+            self._json(HTTPStatus.OK, {
+                "name": directory.name,
+                "appended": appended,
+                "stats": data.statistics(),
+                "files": run_files(directory),
+            })
+            return
+        if len(parts) == 3 and parts[1] == "files":
+            target = run_file(directory, parts[2])
+            if target is not None:
+                self._send_bytes(HTTPStatus.OK, target.read_bytes(), DOWNLOAD_TYPES[target.suffix])
+                return
+        self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
     def _send_live(self, query: str) -> None:
         run = current_run(self.run_directory)
@@ -775,6 +817,9 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
         self._record_http_activity()
         if url.path in PAGE_PATHS:
             self._send_bytes(HTTPStatus.OK, PAGE_PATHS[url.path].read_bytes(), "text/html; charset=utf-8")
+            return
+        if url.path == "/api/results" or url.path.startswith("/api/results/"):
+            self._send_results(url.path)
             return
         if self.path == "/":
             body = self.editor_path.read_bytes()

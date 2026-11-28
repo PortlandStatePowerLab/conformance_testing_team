@@ -170,5 +170,92 @@ class LiveEndpointTests(unittest.TestCase):
             self.assertGreater(server.server.last_http_activity, 0.0)
 
 
+ORCHESTRATOR_HEADER = "timestamp_pacific,test_elapsed_seconds,event_id,event,status,details\n"
+
+
+class ResultsEndpointTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        root = Path(self.temporary.name)
+        self.results_root = root / "conformance_runs"
+        self.station = self.results_root / "WH-2"
+        self.gui_runs = root / "gui_runs"
+        self.older = self.make_run("FHR_2026_11_19_090000_PST", "2026-11-19T09:00:00.000-08:00", draws=1)
+        self.newer = self.make_run("FHR_2026_11_20_090000_PST", "2026-11-20T09:00:00.000-08:00", draws=2)
+        (self.newer / "temperature_power_water.png").write_bytes(b"\x89PNG fake")
+        (self.newer / "equipment.json").write_text("{}", encoding="utf-8")
+        (self.station / "not_a_run").mkdir()
+        self.other_station = self.results_root / "WH-3" / "OTHER_2026_11_20_090000_PST"
+        self.other_station.mkdir(parents=True)
+        (self.other_station / "power.csv").write_text(POWER_HEADER, encoding="utf-8")
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def make_run(self, name, start, draws):
+        directory = self.station / name
+        directory.mkdir(parents=True)
+        rows = [f"{start},0,,test_started,ok,{{}}\n"]
+        rows += [f"{start},1,water_draw_{n},water_draw_started,started,{{}}\n" for n in range(1, draws + 1)]
+        rows.append(f"{start[:11]}10:00:00.000-08:00,3600,,run_finished,completed,{{}}\n")
+        (directory / "orchestrator_events.csv").write_text(ORCHESTRATOR_HEADER + "".join(rows), encoding="utf-8")
+        (directory / "power.csv").write_text(POWER_HEADER + power_row(1, 380), encoding="utf-8")
+        return directory
+
+    def server(self):
+        return GuiServer(results_root=self.results_root, hostname="WH-station2", run_directory=self.gui_runs)
+
+    def test_lists_this_stations_runs_newest_first(self):
+        with self.server() as server:
+            status, body = server.get_json("/api/results")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["station_directory"], "WH-2")
+        self.assertEqual([run["name"] for run in body["runs"]], [self.newer.name, self.older.name])
+        self.assertEqual(body["runs"][0]["outcome"], "completed")
+        self.assertEqual(body["runs"][0]["draws"], 2)
+        self.assertEqual(body["runs"][0]["duration_seconds"], 3600)
+
+    def test_running_test_is_not_listed(self):
+        run_dir = self.gui_runs / "run-1"
+        run_dir.mkdir(parents=True)
+        (self.gui_runs / "current.json").write_text(json.dumps({"run_id": "run-1"}), encoding="utf-8")
+        (run_dir / "status.json").write_text(json.dumps(
+            {"state": "running", "run_id": "run-1", "result_directory": str(self.newer)}), encoding="utf-8")
+        with self.server() as server:
+            names = [run["name"] for run in server.get_json("/api/results")[1]["runs"]]
+        self.assertEqual(names, [self.older.name])
+
+    def test_run_data_and_file_list(self):
+        with self.server() as server:
+            status, body = server.get_json(f"/api/results/{self.newer.name}/data")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(body["appended"]["power_w"]), 1)
+        self.assertEqual(body["stats"]["finished"]["status"], "completed")
+        self.assertEqual({item["name"] for item in body["files"]},
+                         {"orchestrator_events.csv", "power.csv", "temperature_power_water.png"})
+
+    def test_listed_files_can_be_downloaded(self):
+        with self.server() as server:
+            status, content_type, body = server.get(
+                f"/api/results/{self.newer.name}/files/temperature_power_water.png")
+        self.assertEqual(status, 200)
+        self.assertEqual(content_type, "image/png")
+        self.assertEqual(body, b"\x89PNG fake")
+
+    def test_unlisted_paths_are_not_found(self):
+        with self.server() as server:
+            for path in (
+                "/api/results/not_a_run/data",
+                "/api/results/missing/data",
+                f"/api/results/{self.newer.name}/files/equipment.json",
+                f"/api/results/{self.newer.name}/files/..%2F{self.older.name}%2Fpower.csv",
+                f"/api/results/..%2FWH-3%2F{self.other_station.name}/data",
+                "/api/results/../WH-3/OTHER_2026_11_20_090000_PST/data",
+                f"/api/results/{self.newer.name}/other",
+            ):
+                with self.subTest(path=path):
+                    self.assertEqual(server.get(path)[0], 404)
+
+
 if __name__ == "__main__":
     unittest.main()
