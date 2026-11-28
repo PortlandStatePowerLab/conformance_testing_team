@@ -66,13 +66,12 @@ class WaterDrawTests(unittest.TestCase):
             self.assertEqual(rows[-1]["stop_reason"], "temperature_threshold_reached")
             self.assertEqual(len([row for row in rows if row["status"] == "drawing"]), len(snapshots))
 
-    def run_peak_draw(self, temperatures):
+    def run_peak_draw(self, temperatures, rule_arguments=("--stop-rule", "peak", "--temp-set-f", "125", "--temp-drop-f", "15")):
         """Run a peak-rule Temp Drop draw with 0.5 s samples; return (result, drawing rows, stopped record)."""
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "draw.csv"
             args = build_parser().parse_args([
-                "--event-id", "draw_2", "--draw-type", "temp_drop", "--stop-rule", "peak",
-                "--temp-set-f", "125", "--temp-drop-f", "15",
+                "--event-id", "draw_2", "--draw-type", "temp_drop", *rule_arguments,
                 "--max-run-minutes", "60", "--output-csv", str(output), "--enable-output",
             ])
             base = dict(
@@ -122,6 +121,35 @@ class WaterDrawTests(unittest.TestCase):
         self.assertEqual(stopped["stop_reason"], "temperature_threshold_reached")
         self.assertEqual(stopped["stop_temp_f"], 93.0)
         self.assertEqual(len(drawing), len(temperatures))
+
+    CUTOFF_ARGUMENTS = ("--stop-rule", "cutoff", "--stop-temp-f", "103.5")
+
+    def test_cutoff_rule_runs_thirty_seconds_then_stops_at_first_reading_at_cutoff(self):
+        # Samples 1-59 are before 30 s; the 100 F dip there does not stop the draw.
+        temperatures = [100.0] * 5 + [110.0] * 54 + [104.0] * 6 + [103.5] + [110.0] * 10
+        result, drawing, stopped = self.run_peak_draw(temperatures, self.CUTOFF_ARGUMENTS)
+        self.assertEqual(result, EXIT_SUCCESS)
+        self.assertEqual(len(drawing), 66)
+        self.assertEqual(stopped["stop_reason"], "temperature_threshold_reached")
+        self.assertEqual(stopped["stop_temp_f"], 103.5)
+        self.assertIs(stopped["exceeded_cutoff_in_min_run"], True)
+
+    def test_cutoff_rule_without_exceeding_cutoff_in_thirty_seconds_gets_zero_credit(self):
+        temperatures = [103.0] * 59 + [104.0] * 5 + [102.0] * 5
+        result, drawing, stopped = self.run_peak_draw(temperatures, self.CUTOFF_ARGUMENTS)
+        self.assertEqual(result, EXIT_SUCCESS)
+        # Readings above the cut-off after 30 s do not earn credit; 102 F stops the draw.
+        self.assertEqual(len(drawing), 65)
+        self.assertIs(stopped["exceeded_cutoff_in_min_run"], False)
+
+    def test_cutoff_rule_requires_stop_temperature_and_temp_drop_draw(self):
+        for arguments in (
+            ["--draw-type", "temp_drop", "--stop-rule", "cutoff"],
+            ["--draw-type", "volume", "--target-gal", "1", "--stop-rule", "cutoff", "--stop-temp-f", "100"],
+            ["--draw-type", "temp_drop", "--temp-set-f", "125", "--temp-drop-f", "15", "--stop-temp-f", "100"],
+        ):
+            with self.subTest(arguments=arguments), self.assertRaises(ValueError):
+                validate_draw_arguments(build_parser().parse_args(["--event-id", "draw_1", *arguments]))
 
     def test_peak_rule_requires_temp_drop(self):
         args = build_parser().parse_args([

@@ -42,6 +42,10 @@ TEMPERATURE_COMPARISON_EPSILON_F = 1e-6
 PEAK_START_SECONDS = 15.0
 STOP_RULE_SETPOINT = "setpoint"
 STOP_RULE_PEAK = "peak"
+# DOE FHR final draw at one hour: run at least 30 s, then stop at the first outlet
+# reading at or below the previous draw's cut-off temperature (T*min,n-1).
+STOP_RULE_CUTOFF = "cutoff"
+FINAL_DRAW_MIN_SECONDS = 30.0
 
 EXIT_SUCCESS = 0
 EXIT_MAX_RUNTIME = 2
@@ -109,12 +113,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--temp-drop-f", type=positive_float)
     parser.add_argument(
         "--stop-rule",
-        choices=(STOP_RULE_SETPOINT, STOP_RULE_PEAK),
+        choices=(STOP_RULE_SETPOINT, STOP_RULE_PEAK, STOP_RULE_CUTOFF),
         default=STOP_RULE_SETPOINT,
         help=(
-            "temp_drop only: stop at setpoint minus drop (default), or at the "
-            "draw's own peak outlet temperature (from 15 s) minus drop (DOE FHR)"
+            "temp_drop only: stop at setpoint minus drop (default), at the "
+            "draw's own peak outlet temperature (from 15 s) minus drop (DOE FHR), "
+            "or, after 30 s, at the first reading at or below --stop-temp-f "
+            "(DOE FHR final draw)"
         ),
+    )
+    parser.add_argument(
+        "--stop-temp-f",
+        type=float,
+        help="cutoff rule only: the previous draw's cut-off temperature (T*min,n-1)",
     )
     parser.add_argument("--output-csv", type=Path)
     parser.add_argument(
@@ -173,6 +184,14 @@ def build_parser() -> argparse.ArgumentParser:
 def validate_draw_arguments(args: argparse.Namespace) -> None:
     if args.draw_type == "volume" and args.target_gal is None:
         raise ValueError("Volume draw requires --target-gal")
+    if args.stop_rule == STOP_RULE_CUTOFF:
+        if args.draw_type != "temp_drop":
+            raise ValueError("--stop-rule cutoff applies only to Temp Drop draws")
+        if args.stop_temp_f is None or not math.isfinite(args.stop_temp_f):
+            raise ValueError("--stop-rule cutoff requires finite --stop-temp-f")
+        return
+    if args.stop_temp_f is not None:
+        raise ValueError("--stop-temp-f applies only to --stop-rule cutoff")
     if args.draw_type == "temp_drop":
         if args.temp_set_f is None or not math.isfinite(args.temp_set_f):
             raise ValueError("Temp Drop draw requires finite --temp-set-f")
@@ -284,6 +303,9 @@ def run_draw(args: argparse.Namespace, stop_event: threading.Event) -> int:
         stop_temp_count = 0
         peak_hot_temp_f: float | None = None
         peak_stop_temp_f: float | None = None
+        # Cutoff rule: whether any reading in the first 30 s exceeded the cut-off
+        # temperature; if not, DOE gives the final draw zero credit.
+        exceeded_cutoff_in_min_run = False
         invalid_temp_count = 0
         stop_reason = "sensor_error"
         exit_code = EXIT_SENSOR_ERROR
@@ -318,6 +340,7 @@ def run_draw(args: argparse.Namespace, stop_event: threading.Event) -> int:
                         "stop_temp_f": (
                             args.temp_set_f - args.temp_drop_f
                             if args.draw_type == "temp_drop" and args.stop_rule == STOP_RULE_SETPOINT
+                            else args.stop_temp_f if args.stop_rule == STOP_RULE_CUTOFF
                             else None
                         ),
                     }
@@ -378,6 +401,14 @@ def run_draw(args: argparse.Namespace, stop_event: threading.Event) -> int:
                         if invalid_temp_count >= MAX_INVALID_TEMP_SAMPLES:
                             stop_reason = "temperature_sensor_unavailable"
                             exit_code = EXIT_SENSOR_ERROR
+                    elif args.stop_rule == STOP_RULE_CUTOFF:
+                        invalid_temp_count = 0
+                        if elapsed < FINAL_DRAW_MIN_SECONDS:
+                            if hot_temp_f > args.stop_temp_f + TEMPERATURE_COMPARISON_EPSILON_F:
+                                exceeded_cutoff_in_min_run = True
+                        elif hot_temp_f <= args.stop_temp_f + TEMPERATURE_COMPARISON_EPSILON_F:
+                            # DOE: terminate when the outlet "first indicates" the cut-off.
+                            stop_temp_count = TEMP_CONFIRMATION_SAMPLES
                     elif args.stop_rule == STOP_RULE_PEAK:
                         invalid_temp_count = 0
                         if elapsed >= PEAK_START_SECONDS:
@@ -498,7 +529,12 @@ def run_draw(args: argparse.Namespace, stop_event: threading.Event) -> int:
                             last_snapshot.hot_temp_f if last_snapshot is not None else None
                         ),
                         "peak_hot_temp_f": peak_hot_temp_f,
-                        "stop_temp_f": peak_stop_temp_f,
+                        "stop_temp_f": (
+                            args.stop_temp_f if args.stop_rule == STOP_RULE_CUTOFF else peak_stop_temp_f
+                        ),
+                        "exceeded_cutoff_in_min_run": (
+                            exceeded_cutoff_in_min_run if args.stop_rule == STOP_RULE_CUTOFF else None
+                        ),
                         "exit_code": exit_code,
                     }
                 ),
