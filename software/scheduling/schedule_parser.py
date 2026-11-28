@@ -30,7 +30,12 @@ CUT_IN_RECOVERY_TIMEOUT_SECONDS = 12 * 60 * 60
 # preceding draw, as required for DOE first-hour rating of HPWHs.
 FHR_TEMP_DROP = "fhr temp drop"
 TEMP_DROP_TYPES = frozenset({"temp drop", FHR_TEMP_DROP})
-DRAW_TYPES = frozenset({"volume", "cut-in"}) | TEMP_DROP_TYPES
+# FHR Final is the DOE first-hour rating's last draw: one hour after the first
+# FHR Temp Drop draw starts, if no draw is running, it draws until the outlet
+# reaches the previous draw's cut-off temperature (at least 30 s).
+FHR_FINAL = "fhr final"
+FHR_ONE_HOUR_SECONDS = 60 * 60
+DRAW_TYPES = frozenset({"volume", "cut-in", FHR_FINAL}) | TEMP_DROP_TYPES
 
 
 SCHEDULE_COLUMNS = (
@@ -127,7 +132,7 @@ class ScheduleEvent:
     def expected_draw_seconds(self) -> float | None:
         if self.event_type != "water_draw":
             return None
-        if self.draw_type == "cut-in" or self.draw_type in TEMP_DROP_TYPES:
+        if self.draw_type in {"cut-in", FHR_FINAL} or self.draw_type in TEMP_DROP_TYPES:
             return None if self.max_draw_minutes is None else self.max_draw_minutes * 60.0
         if self.target_volume_gal is None or self.expected_flow_gpm is None:
             return None
@@ -316,7 +321,7 @@ def _parse_row(row: dict[str, str], row_number: int) -> ScheduleEvent:
             raise ValueError("water draws cannot contain CTA argument or expectation values")
         draw_type = draw_type_text or "volume"
         if draw_type not in DRAW_TYPES:
-            raise ValueError("draw_type must be Volume, Cut-in, Temp Drop, or FHR Temp Drop")
+            raise ValueError("draw_type must be Volume, Cut-in, Temp Drop, FHR Temp Drop, or FHR Final")
         if draw_type == "volume":
             if not volume_text or not flow_text:
                 raise ValueError("Volume draws require target_volume_gal and expected_flow_gpm")
@@ -333,12 +338,13 @@ def _parse_row(row: dict[str, str], row_number: int) -> ScheduleEvent:
             temp_drop = _parse_positive_float(temp_drop_text, "temp_drop_f")
             max_draw_minutes = _parse_positive_float(max_draw_text, "max_draw_minutes")
         else:
+            label = "FHR Final" if draw_type == FHR_FINAL else "Cut-in"
             if volume_text or flow_text or temp_drop_text:
                 raise ValueError(
-                    "Cut-in draws cannot contain target volume, expected flow, or Temp Drop values"
+                    f"{label} draws cannot contain target volume, expected flow, or Temp Drop values"
                 )
             if not max_draw_text:
-                raise ValueError("Cut-in draws require max_draw_minutes")
+                raise ValueError(f"{label} draws require max_draw_minutes")
             max_draw_minutes = _parse_positive_float(max_draw_text, "max_draw_minutes")
     else:
         if action != "end":
@@ -443,6 +449,7 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
         None,
     )
     previous_draw: ScheduleEvent | None = None
+    first_fhr_draw: ScheduleEvent | None = None
     for event in tuple(enabled_in_source_order):
         replacement = event
         if event.event_type == "water_draw":
@@ -465,6 +472,21 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
                     replacement = replace(
                         event,
                         offset_seconds=max(first_cta.offset_seconds, previous_draw_end),
+                    )
+            elif event.draw_type == FHR_FINAL:
+                if not event.dependent_end:
+                    errors.append(f"row {event.source_row}: FHR Final start time must be TBD")
+                elif previous_draw is None or previous_draw.draw_type != FHR_TEMP_DROP or first_fhr_draw is None:
+                    errors.append(f"row {event.source_row}: FHR Final must follow an FHR Temp Drop draw")
+                else:
+                    # Planning estimate: one hour after the first FHR draw starts, or
+                    # after the preceding draw's own (worst-case) estimate.
+                    replacement = replace(
+                        event,
+                        offset_seconds=max(
+                            first_fhr_draw.offset_seconds + FHR_ONE_HOUR_SECONDS,
+                            previous_draw.offset_seconds + int(math.ceil(previous_draw.expected_draw_seconds or 0)),
+                        ),
                     )
             elif event.draw_type == FHR_TEMP_DROP and previous_draw is None:
                 if event.dependent_end:
@@ -495,12 +517,24 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
                 or event.draw_type in TEMP_DROP_TYPES
             ):
                 errors.append(f"row {event.source_row}: draws following Cut-in, Temp Drop, or FHR Temp Drop, and subsequent Temp Drop draws, must use TBD")
+            if replacement.draw_type == FHR_TEMP_DROP and first_fhr_draw is None:
+                first_fhr_draw = replacement
             previous_draw = replacement
         elif event.dependent_end:
             if event.event_type != "test" or event.action != "end":
                 errors.append(f"row {event.source_row}: unsupported TBD start time")
-            elif previous_draw is None or (previous_draw.draw_type not in TEMP_DROP_TYPES and not (previous_draw.draw_type == "volume" and previous_draw.dependent_end)):
-                errors.append("TBD test end requires a final Temp Drop, FHR Temp Drop, or TBD Volume draw")
+            elif previous_draw is None or (
+                previous_draw.draw_type not in TEMP_DROP_TYPES | {FHR_FINAL}
+                and not (previous_draw.draw_type == "volume" and previous_draw.dependent_end)
+            ):
+                errors.append("TBD test end requires a final Temp Drop, FHR Temp Drop, FHR Final, or TBD Volume draw")
+            elif previous_draw.draw_type == FHR_FINAL:
+                # The test ends as soon as the final draw (or the draw running at one hour) ends.
+                replacement = replace(
+                    event,
+                    offset_seconds=previous_draw.offset_seconds
+                    + int(math.ceil(previous_draw.expected_draw_seconds or 0)),
+                )
             else:
                 replacement = replace(
                     event,
@@ -521,6 +555,8 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
                 errors.append(f"row {draw.source_row}: Cut-in is allowed only as the first water draw")
             if index + 1 == len(draws_in_source_order):
                 errors.append(f"row {draw.source_row}: Cut-in requires a following TBD Volume or Temp Drop draw")
+        if draw.draw_type == FHR_FINAL and index + 1 != len(draws_in_source_order):
+            errors.append(f"row {draw.source_row}: FHR Final must be the last water draw")
     enabled_events = sorted(enabled_in_source_order, key=lambda event: (event.offset_seconds, event.source_row))
     end_events = [
         event
@@ -529,6 +565,8 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
     ]
     if len(end_events) != 1:
         errors.append("schedule must contain exactly one enabled test end event")
+    elif any(draw.draw_type == FHR_FINAL for draw in draws_in_source_order) and not end_events[0].dependent_end:
+        errors.append("a schedule with FHR Final requires a TBD test end (the test ends after the final draw)")
     elif any(event.offset_seconds > end_events[0].offset_seconds for event in enabled_events):
         errors.append("enabled events cannot occur after the test end event")
 
