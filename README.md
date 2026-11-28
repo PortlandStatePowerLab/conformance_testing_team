@@ -95,7 +95,34 @@ A fixed Test End still stops the test at the scheduled time.
 
 OpState controls recovery (running: 1/2/3/7/12/13; idle: 0/4/6/8/11/14).
 Electrical power continues to be recorded in `power.csv` as supporting evidence;
-it does not override OpState. Invalid states, failed reads, and readings older
+it does not override OpState, except for FHR Temp Drop draws (below).
+
+### FHR Temp Drop draws
+
+`FHR Temp Drop` implements the DOE first-hour rating rule for heat pump water
+heaters with supplemental resistive heating: start each successive draw
+immediately after the first of either the compressor or the uppermost
+resistive element cuts out. It uses the same fields and stop rule as Temp Drop
+(Temp Drop and Max time). The first FHR Temp Drop needs a fixed start time;
+later ones must use `TBD` and may follow a Volume, Temp Drop, or FHR Temp Drop
+draw (not a Cut-in).
+
+OpState cannot tell which heat source is running, so element cut-out is
+detected from `power.csv`: after the previous valve closes, power at or above
+3000 W marks the element on, and power below 1500 W for 5 seconds marks it off.
+If the element never runs, a fresh idle OpState (compressor cut-out) releases
+the draw instead. A compressor cut-out while the element is still on is not
+detected. Power readings older than 150 seconds, or with a non-`ok` status,
+cannot release a draw. The 30-minute heating window, 12-hour recovery limit,
+and test-ending behavior match other TBD draws.
+
+DOE only allows the element cut-out start when the water above the thermostat
+is within 125 ± 5 °F. The stations cannot measure that, so it is assumed:
+each release is logged in `orchestrator_events.csv` as `draw_release` with its
+`trigger` (`element_cut_out` or `compressor_cut_out`) and
+`temperature_condition` `assumed_not_measured`. The event timeline reports the
+peak outlet temperature in the first 60 seconds of each draw released by
+element cut-out and whether it was in range, as after-the-fact evidence. Invalid states, failed reads, and readings older
 than two minutes cannot release a dependent draw or complete observation. If
 fresh states remain unavailable, the wait fails after the observation deadline
 plus 12 hours. Schedule duration previews include recovery allowances and are
