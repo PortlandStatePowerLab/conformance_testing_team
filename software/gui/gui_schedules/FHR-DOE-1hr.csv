@@ -1,0 +1,8 @@
+enabled,event_id,time_after_start,phase,draw_type,event_type,action,event_duration_minutes,advanced_value,advanced_units,expected_operational_states,target_volume_gal,expected_flow_gpm,temp_drop_f,max_draw_minutes,notes,advanced_efficiency,automatic_outside_communication
+TRUE,run_normal_1,00:00:00,pre_event,,cta,run_normal,max,,,0|1,,,,,,,TRUE
+TRUE,water_draw_1,TBD,event,Cut-in,water_draw,water_draw,,,,,,,,30,DOE preconditioning draw,,TRUE
+TRUE,water_draw_2,TBD,event,FHR Temp Drop,water_draw,water_draw,,,,,,,15,30,First FHR draw; starts the one-hour clock,,TRUE
+TRUE,water_draw_3,TBD,event,FHR Temp Drop,water_draw,water_draw,,,,,,,15,30,Skipped if not started within the hour,,TRUE
+TRUE,water_draw_4,TBD,event,FHR Temp Drop,water_draw,water_draw,,,,,,,15,30,Skipped if not started within the hour,,TRUE
+TRUE,water_draw_5,TBD,event,FHR Final,water_draw,water_draw,,,,,,,,30,At one hour unless a draw is running,,TRUE
+TRUE,test_end,TBD,recovery,,test,end,,,,,,,,,,,TRUE

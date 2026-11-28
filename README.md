@@ -152,6 +152,39 @@ out. The stations cannot measure that temperature before a draw, so:
   is an example: on 2026-11-27 its element cut out with the top of the tank at
   about 113-115 °F.
 
+### FHR Final draw and the one-hour end
+
+DOE first-hour rating counts only the draws that fit in one hour from the
+start of the first draw. Add an `FHR Final` draw (start `TBD`, Max time only)
+after the FHR Temp Drop draws and before a `TBD` Test End to end the test that
+way; `software/gui/gui_schedules/FHR-DOE-1hr.csv` is a ready example
+(Run Normal, Cut-in, FHR Temp Drop draws, FHR Final). FHR Final must follow an
+FHR Temp Drop and be the last draw. Schedules without it are unchanged.
+
+The hour is timed from the launch of the first FHR Temp Drop draw (logged as
+`fhr_one_hour` `clock_started`, a few seconds before its valve opens). At one
+hour:
+
+* If a draw is running, it finishes by its own rule and the test ends
+  (`fhr_one_hour` `draw_in_progress`); FHR Final is skipped.
+* Otherwise any wait for the next cut-out is cancelled, FHR Temp Drop draws not
+  yet started are skipped (`water_draw_skipped`, reason
+  `fhr_one_hour_reached`), and FHR Final starts (`draw_release`, trigger
+  `fhr_one_hour`). As Appendix E specifies, it runs at least 30 seconds and
+  then stops at the first outlet reading at or below the cut-off temperature
+  of the previous draw (T*min,n-1, that draw's peak minus its Temp Drop, from
+  its `WATER_DRAW_STOPPED` line). Its own `WATER_DRAW_STOPPED` line records
+  `exceeded_cutoff_in_min_run`; `false` means no outlet reading exceeded the
+  cut-off within 30 seconds, so DOE gives it zero credit (V* = 0), which the
+  Live and Data pages show. The test ends when the final draw ends.
+
+If heating is not seen within 30 minutes after an FHR draw, no further FHR
+Temp Drop starts, but FHR Final still runs at one hour. If the previous draw's
+cut-off is unknown (for example in a run without water output), FHR Final is
+skipped with reason `previous_cut_off_unknown`. On HPWH-C only one FHR Temp
+Drop fits in the hour, so a run takes about 5 hours (preconditioning recovery,
+the first draw, then the final draw at one hour).
+
 Completed tests also generate `water_draw_temperature.png` when draw data
 contains recorded water flow and outlet temperatures. The image has one panel
 per draw, showing temperature and flow against minutes since valve opening,

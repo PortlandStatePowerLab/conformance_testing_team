@@ -180,6 +180,11 @@ def _water_draw_start_observation(details: dict[str, object]) -> str:
             return f"Cut-in; max {float(maximum):g} min"
         except (TypeError, ValueError):
             return "Cut-in draw"
+    if details.get("draw_type") == "fhr final":
+        try:
+            return f"FHR final draw; stop at {float(details.get('stop_temp_f')):.1f} °F"
+        except (TypeError, ValueError):
+            return "FHR final draw"
     if details.get("draw_type") == "fhr temp drop":
         try:
             return f"FHR temperature drop target {float(details.get('temp_drop_f')):g} °F"

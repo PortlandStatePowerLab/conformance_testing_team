@@ -238,6 +238,17 @@ class ScheduleGuiTests(unittest.TestCase):
         self.assertEqual([draw.dependent_end for draw in draws], [False, True, True])
         self.assertTrue(summary["dependent_end"])
 
+    def test_fhr_doe_one_hour_schedule_saves_and_reloads(self):
+        path = REPOSITORY_ROOT / "software" / "gui" / "gui_schedules" / "FHR-DOE-1hr.csv"
+        rows = load_schedule_rows(path)
+        with tempfile.TemporaryDirectory() as directory:
+            destination, summary = save_schedule(Path(directory), "fhr_final_gui_test", rows)
+            draws = [event for event in load_schedule(destination) if event.event_type == "water_draw"]
+            saved_types = [row["draw_type"] for row in load_schedule_rows(destination) if row["draw_type"]]
+        self.assertEqual(saved_types[-1], "FHR Final")
+        self.assertEqual(draws[-1].draw_type, "fhr final")
+        self.assertTrue(summary["dependent_end"])
+
     def test_save_is_canonical_and_loadable_by_existing_parser(self):
         with tempfile.TemporaryDirectory() as directory:
             destination, summary = save_schedule(

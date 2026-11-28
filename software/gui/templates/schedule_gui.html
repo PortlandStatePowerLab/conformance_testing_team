@@ -344,8 +344,8 @@ function addWater(source = {}) {
   const time = cell(row, inputControl(source.time_after_start || "00:00:00", {placeholder:"HH:MM:SS or TBD", pattern:"(?:[0-9]+:[0-5][0-9]:[0-5][0-9]|[Tt][Bb][Dd])"}), "time_after_start");
   cell(row, selectControl(phases, phases.includes(source.phase) ? source.phase : "event"), "phase");
   const normalizedDrawType = (source.draw_type || "volume").toLowerCase();
-  const selectedDrawType = normalizedDrawType === "cut-in" ? "Cut-in" : normalizedDrawType === "temp drop" ? "Temp Drop" : normalizedDrawType === "fhr temp drop" ? "FHR Temp Drop" : "Volume";
-  const drawType = cell(row, selectControl(["Volume", "Cut-in", "Temp Drop", "FHR Temp Drop"], selectedDrawType), "draw_type");
+  const selectedDrawType = normalizedDrawType === "cut-in" ? "Cut-in" : normalizedDrawType === "temp drop" ? "Temp Drop" : normalizedDrawType === "fhr temp drop" ? "FHR Temp Drop" : normalizedDrawType === "fhr final" ? "FHR Final" : "Volume";
+  const drawType = cell(row, selectControl(["Volume", "Cut-in", "Temp Drop", "FHR Temp Drop", "FHR Final"], selectedDrawType), "draw_type");
   cell(row, inputControl(source.target_volume_gal || "", {type:"number", min:"0.000001", step:"any"}), "target_volume_gal");
   cell(row, inputControl(source.expected_flow_gpm || "", {type:"number", min:"0.000001", step:"any"}), "expected_flow_gpm");
   const estimate = document.createElement("span"); cell(row, estimate, "estimate");
@@ -358,7 +358,7 @@ function addWater(source = {}) {
   waterBody.append(row);
   time.firstElementChild.oninput = updateView;
   drawType.firstElementChild.onchange = () => {
-    if (rowValue(row, "draw_type") === "Cut-in") time.firstElementChild.value = "TBD";
+    if (["Cut-in", "FHR Final"].includes(rowValue(row, "draw_type"))) time.firstElementChild.value = "TBD";
     updateView();
   };
   row.oninput = updateView;
@@ -437,12 +437,15 @@ function updateView() {
     const isFhrTempDrop = rowValue(row, "draw_type") === "FHR Temp Drop";
     const isTempDrop = rowValue(row, "draw_type") === "Temp Drop" || isFhrTempDrop;
     const isCutIn = rowValue(row, "draw_type") === "Cut-in";
-    const isVolume = !isTempDrop && !isCutIn;
+    // FHR Final, like Cut-in, takes only a Max time; it stops at the previous draw's cut-off.
+    const isFhrFinal = rowValue(row, "draw_type") === "FHR Final";
+    const isVolume = !isTempDrop && !isCutIn && !isFhrFinal;
     const startControl = row.querySelector('[data-field="time_after_start"] input');
     const precedingIsTempDrop = precedingDrawType === "Temp Drop" || precedingDrawType === "FHR Temp Drop";
-    const requiresTbd = isCutIn || precedingDrawType === "Cut-in" || precedingIsTempDrop || (isTempDrop && precedingDrawType !== null);
+    const requiresTbd = isCutIn || isFhrFinal || precedingDrawType === "Cut-in" || precedingIsTempDrop || (isTempDrop && precedingDrawType !== null);
     startControl.readOnly = requiresTbd;
     startControl.title = !requiresTbd ? "Time from test start"
+      : isFhrFinal ? "Starts one hour after the first FHR Temp Drop draw starts, unless a draw is then running"
       : isFhrTempDrop ? "Starts at the first heater cut-out (element or compressor) after the preceding draw"
       : "Starts after the preceding draw's heating recovery";
     if (requiresTbd) startControl.value = "TBD";
@@ -457,7 +460,7 @@ function updateView() {
     flowCell.firstElementChild.disabled = !isVolume;
     for (const field of ["temp_set_f", "temp_drop_f", "stop_temp_f"]) {
       const td = row.querySelector(`[data-field="${field}"]`);
-      td.classList.toggle("irrelevant", !isTempDrop);
+      td.classList.toggle("irrelevant", !isTempDrop && !(isFhrFinal && field === "stop_temp_f"));
       if (td.firstElementChild && field === "temp_drop_f") td.firstElementChild.disabled = !isTempDrop;
     }
     const maxTimeCell = row.querySelector('[data-field="max_draw_minutes"]');
@@ -469,7 +472,10 @@ function updateView() {
     const drop = Number(rowValue(row, "temp_drop_f"));
     row.querySelector('[data-field="temp_set_f"] input').value = temperatureSetpointF ?? "";
     const stopTempInput = row.querySelector('[data-field="stop_temp_f"] input');
-    if (isFhrTempDrop) {
+    if (isFhrFinal) {
+      stopTempInput.type = "text";
+      stopTempInput.value = "previous cut-off";
+    } else if (isFhrTempDrop) {
       // DOE FHR: each draw stops at its own peak outlet temperature minus the drop.
       stopTempInput.type = "text";
       stopTempInput.value = drop > 0 ? `peak − ${drop}` : "";
@@ -488,6 +494,7 @@ function updateView() {
     if (row.action === "water_draw") {
       if (row.draw_type === "Temp Drop") details = `${row.temp_drop_f || "?"}°F drop; max ${row.max_draw_minutes || "?"} min`;
       else if (row.draw_type === "FHR Temp Drop") details = `${String(row.time_after_start).toUpperCase() === "TBD" ? "starts at first heater cut-out; " : ""}stops ${row.temp_drop_f || "?"}°F below its peak; max ${row.max_draw_minutes || "?"} min`;
+      else if (row.draw_type === "FHR Final") details = `at one hour if no draw is running; at least 30 s, stops at the previous draw's cut-off; max ${row.max_draw_minutes || "?"} min`;
       else if (row.draw_type === "Cut-in") details = `cut-in; valve-open max ${row.max_draw_minutes || "?"} min; 12 h recovery watchdog`;
       else details = `${row.target_volume_gal || "?"} gal at ${row.expected_flow_gpm || "?"} GPM`;
     }

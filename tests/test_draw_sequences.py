@@ -115,6 +115,12 @@ class DrawSequenceTests(unittest.TestCase):
         # The test ends when the final draw ends, not after another recovery.
         self.assertEqual(events[-1].offset_seconds, final.offset_seconds + 3600)
 
+    def test_fhr_end_estimate_allows_for_longest_fhr_draw(self):
+        events = self.load([("FHR Temp Drop", "00:10:00"), ("FHR Final", "TBD", {"max_draw_minutes": "10"})])
+        final = next(event for event in events if event.draw_type == "fhr final")
+        self.assertEqual(final.offset_seconds, 600 + 3600)
+        self.assertEqual(events[-1].offset_seconds, final.offset_seconds + 3600)
+
     def test_fhr_final_requires_preceding_fhr_temp_drop(self):
         for draws in (
             [("FHR Final", "TBD")],

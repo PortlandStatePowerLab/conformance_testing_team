@@ -529,11 +529,16 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
             ):
                 errors.append("TBD test end requires a final Temp Drop, FHR Temp Drop, FHR Final, or TBD Volume draw")
             elif previous_draw.draw_type == FHR_FINAL:
-                # The test ends as soon as the final draw (or the draw running at one hour) ends.
+                # The test ends as soon as the final draw, or the draw running at
+                # one hour, ends; allow for the longest of their Max times.
+                longest_fhr_draw = max(
+                    draw.expected_draw_seconds or 0.0
+                    for draw in enabled_in_source_order
+                    if draw.draw_type in {FHR_TEMP_DROP, FHR_FINAL}
+                )
                 replacement = replace(
                     event,
-                    offset_seconds=previous_draw.offset_seconds
-                    + int(math.ceil(previous_draw.expected_draw_seconds or 0)),
+                    offset_seconds=previous_draw.offset_seconds + int(math.ceil(longest_fhr_draw)),
                 )
             else:
                 replacement = replace(
