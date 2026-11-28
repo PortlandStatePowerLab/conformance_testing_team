@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
 
 # Support both module and direct-script launches.
 if __package__ in (None, ""):
@@ -47,6 +47,7 @@ try:
         run_preflight,
     )
     from software.cta.wh_information import read_wh_information
+    from software.gui.run_data import RunData
 except ImportError:
     from software.cta.cta_operational_states import EXPECTED_STATES_BY_ACTION
     from software.scheduling.schedule_parser import (
@@ -64,6 +65,7 @@ except ImportError:
         run_preflight,
     )
     from software.cta.wh_information import read_wh_information
+    from software.gui.run_data import RunData
 
 
 GUI_DIRECTORY = Path(__file__).resolve().parent
@@ -557,6 +559,46 @@ def schedule_uses_water(path: Path) -> bool:
     return any(event.event_type == "water_draw" for event in load_schedule(path))
 
 
+def parse_live_cursor(query: str) -> dict[str, int] | None:
+    """Return the browser's per-series point counts, or None to resend everything."""
+    values = parse_qs(query).get("cursor")
+    if not values:
+        return None
+    try:
+        cursor = json.loads(values[0])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(cursor, dict):
+        return None
+    return {
+        str(name): count for name, count in cursor.items()
+        if isinstance(count, int) and not isinstance(count, bool) and count >= 0
+    }
+
+
+class LiveRunCache:
+    """Share one incrementally updated RunData per active run directory."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._runs: dict[Path, RunData] = {}
+
+    def snapshot(self, directory: Path, cursor: dict[str, int] | None) -> dict[str, Any]:
+        with self._lock:
+            data = self._runs.get(directory)
+            if data is None:
+                # Only the active run is cached; forget finished ones.
+                self._runs = {directory: RunData(directory)}
+                data = self._runs[directory]
+            data.update()
+            appended, new_cursor = data.points_since(cursor)
+            return {
+                "cursor": new_cursor,
+                "appended": appended,
+                "stats": data.statistics(now=time.time()),
+            }
+
+
 class ScheduleGuiHandler(BaseHTTPRequestHandler):
     schedule_directory = DEFAULT_SCHEDULE_DIRECTORY
     editor_path = EDITOR_PATH
@@ -567,6 +609,7 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
     run_lock = threading.Lock()
     run_directory = DEFAULT_RUN_DIRECTORY
     preflight_receipts: dict[str, float] = {}
+    live_cache = LiveRunCache()
 
     def _record_http_activity(self) -> None:
         self.server.last_http_activity = time.monotonic()
@@ -580,6 +623,23 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_live(self, query: str) -> None:
+        run = current_run(self.run_directory)
+        if not run or run.get("state") not in ACTIVE_RUN_STATES:
+            self._json(HTTPStatus.CONFLICT, {"error": "no test is running", "run": run})
+            return
+        configured = run.get("result_directory")
+        if not configured or not Path(configured).is_dir():
+            # Launching: the runner has not created its result directory yet.
+            self._json(HTTPStatus.OK, {"run": run, "cursor": {}, "appended": {}, "stats": None})
+            return
+        try:
+            payload = self.live_cache.snapshot(Path(configured), parse_live_cursor(query))
+        except OSError as exc:
+            self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": f"run data could not be read: {exc}", "run": run})
+            return
+        self._json(HTTPStatus.OK, {"run": run, **payload})
 
     def _send_static(self, name: str) -> None:
         """Serve one vendored file directly inside STATIC_DIRECTORY by exact name."""
@@ -687,6 +747,11 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
             self.preflight_lock.release()
 
     def do_GET(self) -> None:
+        url = urlsplit(self.path)
+        if url.path == "/api/live":
+            # Live polling deliberately does not keep an idle GUI alive.
+            self._send_live(url.query)
+            return
         self._record_http_activity()
         if self.path == "/":
             body = self.editor_path.read_bytes()

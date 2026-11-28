@@ -7,6 +7,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import urlopen
 
 from software.gui.schedule_gui import ScheduleGuiHandler
@@ -35,7 +36,8 @@ class GuiServer:
             with urlopen(f"http://127.0.0.1:{self.server.server_port}{path}") as response:
                 return response.status, response.headers.get("Content-Type"), response.read()
         except HTTPError as error:
-            return error.code, error.headers.get("Content-Type"), error.read()
+            with error:
+                return error.code, error.headers.get("Content-Type"), error.read()
 
     def get_json(self, path):
         status, _, body = self.get(path)
@@ -64,6 +66,83 @@ class StaticRouteTests(unittest.TestCase):
             ):
                 with self.subTest(path=path):
                     self.assertEqual(server.get(path)[0], 404)
+
+
+POWER_HEADER = "timestamp_pacific,monitor_elapsed_seconds,status,record_reason,real_power\n"
+
+
+def power_row(second, watts):
+    return f"2026-11-20T13:00:{second:02d}.000-08:00,0,ok,power_change,{watts}\n"
+
+
+class LiveEndpointTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        root = Path(self.temporary.name)
+        self.gui_runs = root / "gui_runs"
+        self.result = root / "results" / "FHR_2026_11_20_130000_PST"
+        self.result.mkdir(parents=True)
+        (self.result / "power.csv").write_text(POWER_HEADER + power_row(1, 380), encoding="utf-8")
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def set_run(self, state, result_directory=True):
+        run_dir = self.gui_runs / "run-1"
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (self.gui_runs / "current.json").write_text(json.dumps({"run_id": "run-1"}), encoding="utf-8")
+        status = {"state": state, "run_id": "run-1"}
+        if result_directory:
+            status["result_directory"] = str(self.result)
+        (run_dir / "status.json").write_text(json.dumps(status), encoding="utf-8")
+
+    def test_no_run_returns_conflict(self):
+        with GuiServer(run_directory=self.gui_runs) as server:
+            status, body = server.get_json("/api/live")
+        self.assertEqual(status, 409)
+        self.assertIsNone(body["run"])
+
+    def test_finished_run_returns_conflict_with_its_status(self):
+        self.set_run("completed")
+        with GuiServer(run_directory=self.gui_runs) as server:
+            status, body = server.get_json("/api/live")
+        self.assertEqual(status, 409)
+        self.assertEqual(body["run"]["result_directory"], str(self.result))
+
+    def test_launching_run_without_results_returns_empty_data(self):
+        self.set_run("launching", result_directory=False)
+        with GuiServer(run_directory=self.gui_runs) as server:
+            status, body = server.get_json("/api/live")
+        self.assertEqual(status, 200)
+        self.assertIsNone(body["stats"])
+
+    def test_cursor_returns_only_new_points(self):
+        self.set_run("running")
+        with GuiServer(run_directory=self.gui_runs, live_cache=type(ScheduleGuiHandler.live_cache)()) as server:
+            status, first = server.get_json("/api/live")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(first["appended"]["power_w"]), 1)
+            self.assertEqual(first["stats"]["heater"]["power"]["source"], "compressor")
+            cursor = json.dumps(first["cursor"])
+
+            _, unchanged = server.get_json(f"/api/live?cursor={quote(cursor)}")
+            self.assertEqual(unchanged["appended"]["power_w"], [])
+
+            with (self.result / "power.csv").open("a", encoding="utf-8") as handle:
+                handle.write(power_row(2, 5400))
+            _, grown = server.get_json(f"/api/live?cursor={quote(cursor)}")
+            self.assertEqual([point[1] for point in grown["appended"]["power_w"]], [5400.0])
+
+            _, resent = server.get_json("/api/live?cursor=not-json")
+            self.assertEqual(len(resent["appended"]["power_w"]), 2)
+
+    def test_live_polling_does_not_reset_idle_timer(self):
+        self.set_run("running")
+        with GuiServer(run_directory=self.gui_runs) as server:
+            server.get("/api/live")
+            self.assertEqual(server.server.last_http_activity, 0.0)
+            server.get("/static/uplot-1.6.32.min.css")
+            self.assertGreater(server.server.last_http_activity, 0.0)
 
 
 if __name__ == "__main__":
