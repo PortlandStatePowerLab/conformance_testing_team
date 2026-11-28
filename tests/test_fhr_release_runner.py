@@ -20,8 +20,12 @@ COMPRESSOR_OFF_AT = 9000
 
 
 class FhrReleaseRunnerTests(unittest.TestCase):
-    def simulate(self, power_at):
-        """Run FHR (fixed) -> FHR (TBD) -> TBD end with 1 s virtual ticks."""
+    def simulate(self, power_at, state_at=None, cut_in_first=False):
+        """Run a schedule with 1 s virtual ticks.
+
+        Default: FHR (fixed) -> FHR (TBD) -> TBD end. With ``cut_in_first``:
+        Run Normal -> Cut-in -> FHR (TBD) -> FHR (TBD) -> TBD end (DOE preconditioning).
+        """
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
             root = Path(directory)
             source = root / "schedule.csv"
@@ -34,6 +38,14 @@ class FhrReleaseRunnerTests(unittest.TestCase):
             second = replace(first, event_id="second", dependent_end=True, offset_seconds=50000, source_row=4)
             end = replace(original[-1], offset_seconds=100000, source_row=5)
             events = [replace(original[0], source_row=2), first, second, end]
+            if cut_in_first:
+                run_normal = replace(original[1], offset_seconds=0, source_row=2)
+                cut_in = replace(original[-2], event_id="precondition", draw_type="cut-in", dependent_end=True,
+                                 temp_drop_f=None, max_draw_minutes=30.0, offset_seconds=0, source_row=3)
+                fhr_1 = replace(original[-2], event_id="fhr_1", draw_type="fhr temp drop", dependent_end=True,
+                                offset_seconds=50000, source_row=4)
+                fhr_2 = replace(fhr_1, event_id="fhr_2", source_row=5)
+                events = [run_normal, cut_in, fhr_1, fhr_2, replace(end, source_row=6)]
             args = runner.build_parser().parse_args([])
             args.master_schedule = source
             args.cta_binary = source
@@ -50,8 +62,14 @@ class FhrReleaseRunnerTests(unittest.TestCase):
                     raise AssertionError("Runner did not finish")
 
             def states():
-                running = 100 <= clock[0] < COMPRESSOR_OFF_AT
-                return [runner.CtaLogUpdate("operational_state", "", "", "ok", 1 if running else 0)]
+                if state_at is not None:
+                    state = state_at(clock[0])
+                else:
+                    state = 1 if 100 <= clock[0] < COMPRESSOR_OFF_AT else 0
+                updates = [runner.CtaLogUpdate("operational_state", "", "", "ok", state)]
+                if cut_in_first:
+                    updates.insert(0, runner.CtaLogUpdate("command_completed", "run_normal_1", "run_normal", "ok", None))
+                return updates
 
             def power():
                 return [PowerReading("", power_at(clock[0]))]
@@ -59,7 +77,8 @@ class FhrReleaseRunnerTests(unittest.TestCase):
             def launch(event, *unused, **kwargs):
                 launched.append((event.event_id, clock[0]))
                 managed = Mock(event_id=event.event_id)
-                managed.process.poll.return_value = 0
+                # A Cut-in draw keeps running until the runner stops it at cut-in.
+                managed.process.poll.return_value = None if event.draw_type == "cut-in" else 0
                 managed.process.returncode = 0
                 return managed
 
@@ -124,6 +143,28 @@ class FhrReleaseRunnerTests(unittest.TestCase):
         self.assertGreaterEqual(launched[1][1], COMPRESSOR_OFF_AT)
         self.assertLess(launched[1][1], COMPRESSOR_OFF_AT + 5)
         self.assertEqual(self.release_details(calls)[0]["trigger"], "compressor_cut_out")
+
+    def test_first_fhr_draw_starts_five_minutes_after_cut_in_recovery_cut_out(self):
+        def state_at(t):
+            if t < 200 or 1000 <= t < 1400:
+                return 0
+            return 1 if t < 3000 else 0
+
+        def power_at(t):
+            if 1400 <= t < 1700:
+                return ELEMENT_WATTS
+            return COMPRESSOR_WATTS if (200 <= t < 1000 or 1700 <= t < 3000) else 0.0
+
+        launched, calls = self.simulate(power_at, state_at=state_at, cut_in_first=True)
+        self.assertEqual([item[0] for item in launched], ["precondition", "fhr_1", "fhr_2"])
+        self.assertGreaterEqual(launched[1][1], 1000 + runner.FHR_FIRST_DRAW_DELAY_SECONDS)
+        self.assertLess(launched[1][1], 1000 + runner.FHR_FIRST_DRAW_DELAY_SECONDS + 5)
+        self.assertGreaterEqual(launched[2][1], 1700 + CUT_OUT_DEBOUNCE_SECONDS)
+        self.assertLess(launched[2][1], 1700 + CUT_OUT_DEBOUNCE_SECONDS + 5)
+        triggers = {call.kwargs["event_id"]: call.kwargs["details"]["trigger"]
+                    for call in calls if call.args[:2] == ("draw_release", "released")}
+        self.assertEqual(triggers, {"fhr_1": "cut_out_plus_5_min", "fhr_2": "element_cut_out"})
+        self.assertTrue(any(call.args[:2] == ("run_finished", "completed") for call in calls))
 
 
 if __name__ == "__main__":

@@ -108,9 +108,17 @@ to the draw's own maximum outlet temperature (T*max,i, taken from 15 seconds
 after the valve opens) minus the Temp Drop value, held for 20 consecutive
 samples. Regular Temp Drop draws still stop at the station setpoint minus the
 Temp Drop value. The peak and stop temperature of each FHR draw are recorded in
-its `WATER_DRAW_STOPPED` log line. The first FHR Temp Drop needs a fixed start time;
-later ones must use `TBD` and may follow a Volume, Temp Drop, or FHR Temp Drop
-draw (not a Cut-in).
+its `WATER_DRAW_STOPPED` log line.
+
+The first FHR Temp Drop either has a fixed start time or, to follow the DOE
+start, is a `TBD` draw directly after a Cut-in draw: schedule Run Normal at
+00:00:00, then a `TBD` Cut-in (the preconditioning draw: open on cut-out, close
+on cut-in), then `TBD` FHR Temp Drop draws. The first FHR draw then starts 5
+minutes after the Cut-in's recovery cut-out (OpState idle, i.e. all
+temperature controllers satisfied), as DOE specifies for heaters whose
+internal tank temperatures cannot be measured; it is logged as a
+`draw_release` with trigger `cut_out_plus_5_min`. Later FHR Temp Drop draws
+must use `TBD` and may follow a Volume, Temp Drop, or FHR Temp Drop draw.
 
 OpState cannot tell which heat source is running, so element cut-out is
 detected from `power.csv`: after the previous valve closes, power at or above

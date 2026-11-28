@@ -472,8 +472,6 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
                         f"row {event.source_row}: the first FHR Temp Drop draw requires a fixed start time; "
                         "later FHR Temp Drop draws start at the first heater cut-out"
                     )
-            elif event.draw_type == FHR_TEMP_DROP and previous_draw.draw_type == "cut-in":
-                errors.append(f"row {event.source_row}: FHR Temp Drop cannot directly follow a Cut-in draw")
             elif event.draw_type == FHR_TEMP_DROP and not event.dependent_end:
                 errors.append(f"row {event.source_row}: FHR Temp Drop draws after another draw must use TBD")
             elif event.dependent_end:

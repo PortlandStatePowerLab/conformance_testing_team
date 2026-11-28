@@ -46,6 +46,8 @@ def release_observation(details: dict[str, object], draw_csv: Path) -> str:
             text = "Element cut-out"
     elif trigger == "compressor_cut_out":
         text = "Compressor cut-out (OpState idle)"
+    elif trigger == "cut_out_plus_5_min":
+        text = "First FHR draw: 5 min after preconditioning cut-out"
     else:
         text = "Released"
     if trigger != "element_cut_out":
