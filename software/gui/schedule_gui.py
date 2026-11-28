@@ -119,7 +119,12 @@ def load_station_equipment(
     if not isinstance(value, dict):
         raise ValueError("equipment information must be a JSON object")
     missing = sorted(set(EQUIPMENT_FIELDS).difference(value))
-    extra = sorted(set(value).difference(set(EQUIPMENT_FIELDS) | {"temperature_setpoint_f"}))
+    from software.station.equipment_metadata import FHR_ELEMENT_RELEASE_FIELD, fhr_release_on_element_cut_out
+
+    # Optional fields: the setpoint, and whether FHR draws may start at element cut-out.
+    extra = sorted(set(value).difference(
+        set(EQUIPMENT_FIELDS) | {"temperature_setpoint_f", FHR_ELEMENT_RELEASE_FIELD}
+    ))
     if missing or extra:
         raise ValueError(
             f"equipment fields invalid; missing={missing}, unexpected={extra}"
@@ -141,6 +146,7 @@ def load_station_equipment(
         or not math.isfinite(float(value["temperature_setpoint_f"]))
     ):
         raise ValueError("equipment temperature_setpoint_f must be finite")
+    fhr_release_on_element_cut_out(value)  # raises unless absent, true, or false
     from software.station.equipment_metadata import generate_public_equipment
 
     public_directory = (

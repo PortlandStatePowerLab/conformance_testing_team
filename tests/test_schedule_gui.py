@@ -135,6 +135,16 @@ class ScheduleGuiTests(unittest.TestCase):
             self.assertEqual(
                 load_station_equipment("WH-station1", Path(directory)), equipment
             )
+            equipment["fhr_release_on_element_cut_out"] = False
+            path.write_text(json.dumps(equipment), encoding="utf-8")
+            self.assertEqual(
+                load_station_equipment("WH-station1", Path(directory)), equipment
+            )
+            equipment["fhr_release_on_element_cut_out"] = "no"
+            path.write_text(json.dumps(equipment), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "must be true or false"):
+                load_station_equipment("WH-station1", Path(directory))
+            del equipment["fhr_release_on_element_cut_out"]
             equipment["station_id"] = "WH-station2"
             path.write_text(json.dumps(equipment), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "does not match"):
