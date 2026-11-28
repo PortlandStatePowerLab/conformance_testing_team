@@ -25,6 +25,12 @@ except ImportError:
     from software.cta.cta_operational_states import CUT_IN_STATES_BY_ACTION
 
 CUT_IN_RECOVERY_TIMEOUT_SECONDS = 12 * 60 * 60
+# FHR Temp Drop ends like Temp Drop but, after the first draw, starts at the
+# first heater cut-out (resistive element or compressor) following the
+# preceding draw, as required for DOE first-hour rating of HPWHs.
+FHR_TEMP_DROP = "fhr temp drop"
+TEMP_DROP_TYPES = frozenset({"temp drop", FHR_TEMP_DROP})
+DRAW_TYPES = frozenset({"volume", "cut-in"}) | TEMP_DROP_TYPES
 
 
 SCHEDULE_COLUMNS = (
@@ -121,7 +127,7 @@ class ScheduleEvent:
     def expected_draw_seconds(self) -> float | None:
         if self.event_type != "water_draw":
             return None
-        if self.draw_type in {"cut-in", "temp drop"}:
+        if self.draw_type == "cut-in" or self.draw_type in TEMP_DROP_TYPES:
             return None if self.max_draw_minutes is None else self.max_draw_minutes * 60.0
         if self.target_volume_gal is None or self.expected_flow_gpm is None:
             return None
@@ -309,8 +315,8 @@ def _parse_row(row: dict[str, str], row_number: int) -> ScheduleEvent:
         if duration_text or advanced_value_text or advanced_units_text or advanced_efficiency_text or expected_states_text:
             raise ValueError("water draws cannot contain CTA argument or expectation values")
         draw_type = draw_type_text or "volume"
-        if draw_type not in {"volume", "cut-in", "temp drop"}:
-            raise ValueError("draw_type must be Volume, Cut-in, or Temp Drop")
+        if draw_type not in DRAW_TYPES:
+            raise ValueError("draw_type must be Volume, Cut-in, Temp Drop, or FHR Temp Drop")
         if draw_type == "volume":
             if not volume_text or not flow_text:
                 raise ValueError("Volume draws require target_volume_gal and expected_flow_gpm")
@@ -318,11 +324,12 @@ def _parse_row(row: dict[str, str], row_number: int) -> ScheduleEvent:
                 raise ValueError("Volume draws cannot contain Temp Drop values")
             volume = _parse_positive_float(volume_text, "target_volume_gal")
             flow = _parse_positive_float(flow_text, "expected_flow_gpm")
-        elif draw_type == "temp drop":
+        elif draw_type in TEMP_DROP_TYPES:
+            label = "FHR Temp Drop" if draw_type == FHR_TEMP_DROP else "Temp Drop"
             if volume_text or flow_text:
-                raise ValueError("Temp Drop draws cannot contain Volume draw values")
+                raise ValueError(f"{label} draws cannot contain Volume draw values")
             if not temp_drop_text or not max_draw_text:
-                raise ValueError("Temp Drop draws require temp_drop_f and max_draw_minutes")
+                raise ValueError(f"{label} draws require temp_drop_f and max_draw_minutes")
             temp_drop = _parse_positive_float(temp_drop_text, "temp_drop_f")
             max_draw_minutes = _parse_positive_float(max_draw_text, "max_draw_minutes")
         else:
@@ -459,10 +466,25 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
                         event,
                         offset_seconds=max(first_cta.offset_seconds, previous_draw_end),
                     )
+            elif event.draw_type == FHR_TEMP_DROP and previous_draw is None:
+                if event.dependent_end:
+                    errors.append(
+                        f"row {event.source_row}: the first FHR Temp Drop draw requires a fixed start time; "
+                        "later FHR Temp Drop draws start at the first heater cut-out"
+                    )
+            elif event.draw_type == FHR_TEMP_DROP and previous_draw.draw_type == "cut-in":
+                errors.append(f"row {event.source_row}: FHR Temp Drop cannot directly follow a Cut-in draw")
+            elif event.draw_type == FHR_TEMP_DROP and not event.dependent_end:
+                errors.append(f"row {event.source_row}: FHR Temp Drop draws after another draw must use TBD")
             elif event.dependent_end:
-                if previous_draw is None or (previous_draw.draw_type not in {"cut-in", "temp drop"} and event.draw_type != "temp drop"):
-                    errors.append(f"row {event.source_row}: TBD draws require a preceding draw; TBD Volume requires Cut-in or Temp Drop")
+                if previous_draw is None or (
+                    previous_draw.draw_type != "cut-in"
+                    and previous_draw.draw_type not in TEMP_DROP_TYPES
+                    and event.draw_type not in TEMP_DROP_TYPES
+                ):
+                    errors.append(f"row {event.source_row}: TBD draws require a preceding draw; TBD Volume requires Cut-in, Temp Drop, or FHR Temp Drop")
                 else:
+                    # Planning estimate only: the actual start depends on heater recovery.
                     replacement = replace(
                         event,
                         offset_seconds=previous_draw.offset_seconds
@@ -470,16 +492,17 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
                         + CUT_IN_RECOVERY_TIMEOUT_SECONDS + 30 * 60,
                     )
             elif previous_draw is not None and (
-                previous_draw.draw_type in {"cut-in", "temp drop"}
-                or event.draw_type == "temp drop"
+                previous_draw.draw_type == "cut-in"
+                or previous_draw.draw_type in TEMP_DROP_TYPES
+                or event.draw_type in TEMP_DROP_TYPES
             ):
-                errors.append(f"row {event.source_row}: draws following Cut-in or Temp Drop, and subsequent Temp Drop draws, must use TBD")
+                errors.append(f"row {event.source_row}: draws following Cut-in, Temp Drop, or FHR Temp Drop, and subsequent Temp Drop draws, must use TBD")
             previous_draw = replacement
         elif event.dependent_end:
             if event.event_type != "test" or event.action != "end":
                 errors.append(f"row {event.source_row}: unsupported TBD start time")
-            elif previous_draw is None or (previous_draw.draw_type != "temp drop" and not (previous_draw.draw_type == "volume" and previous_draw.dependent_end)):
-                errors.append("TBD test end requires a final Temp Drop or TBD Volume draw")
+            elif previous_draw is None or (previous_draw.draw_type not in TEMP_DROP_TYPES and not (previous_draw.draw_type == "volume" and previous_draw.dependent_end)):
+                errors.append("TBD test end requires a final Temp Drop, FHR Temp Drop, or TBD Volume draw")
             else:
                 replacement = replace(
                     event,

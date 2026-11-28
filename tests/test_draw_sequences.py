@@ -21,7 +21,7 @@ class DrawSequenceTests(unittest.TestCase):
                 row.update(target_volume_gal="5", expected_flow_gpm="3")
             else:
                 row["max_draw_minutes"] = "60"
-                if kind == "Temp Drop":
+                if kind in ("Temp Drop", "FHR Temp Drop"):
                     row["temp_drop_f"] = "15"
             rows.append(row)
         rows.append(dict(enabled="TRUE", event_id="end", time_after_start=end,
@@ -63,6 +63,42 @@ class DrawSequenceTests(unittest.TestCase):
         for kind in ("Temp Drop", "Volume"):
             with self.subTest(kind=kind), self.assertRaises(ScheduleValidationError):
                 self.load([(kind, "TBD")])
+
+    def test_fhr_temp_drop_sequences(self):
+        for kinds in (
+            ("FHR Temp Drop", "FHR Temp Drop", "FHR Temp Drop"),
+            ("Volume", "FHR Temp Drop"),
+            ("Temp Drop", "FHR Temp Drop"),
+            ("FHR Temp Drop", "Temp Drop"),
+            ("FHR Temp Drop", "Volume"),
+        ):
+            with self.subTest(kinds=kinds):
+                starts = ["00:10:00"] + ["TBD"] * (len(kinds) - 1)
+                events = self.load(zip(kinds, starts))
+                draws = [event for event in events if event.event_type == "water_draw"]
+                self.assertEqual([event.draw_type for event in draws], [kind.lower() for kind in kinds])
+                self.assertTrue(all(event.dependent_end for event in draws[1:]))
+                self.assertTrue(events[-1].dependent_end)
+
+    def test_fhr_temp_drop_uses_temp_drop_fields(self):
+        events = self.load([("FHR Temp Drop", "00:10:00")])
+        draw = next(event for event in events if event.event_type == "water_draw")
+        self.assertEqual(draw.temp_drop_f, 15.0)
+        self.assertEqual(draw.max_draw_minutes, 60.0)
+        self.assertEqual(draw.expected_draw_seconds, 3600.0)
+
+    def test_first_fhr_temp_drop_requires_fixed_start(self):
+        with self.assertRaisesRegex(ScheduleValidationError, "first FHR Temp Drop draw requires a fixed start"):
+            self.load([("FHR Temp Drop", "TBD")])
+
+    def test_later_fhr_temp_drop_requires_tbd(self):
+        for previous in ("Volume", "Temp Drop", "FHR Temp Drop"):
+            with self.subTest(previous=previous), self.assertRaisesRegex(ScheduleValidationError, "must use TBD"):
+                self.load([(previous, "00:10:00"), ("FHR Temp Drop", "01:30:00")])
+
+    def test_fhr_temp_drop_cannot_follow_cut_in(self):
+        with self.assertRaisesRegex(ScheduleValidationError, "cannot directly follow a Cut-in"):
+            self.load([("Cut-in", "TBD"), ("FHR Temp Drop", "TBD")])
 
     def test_fixed_volume_sequence_is_unchanged(self):
         events = self.load([("Volume", "00:10:00"), ("Volume", "00:20:00")], end="01:00:00")
