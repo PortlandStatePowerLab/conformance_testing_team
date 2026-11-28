@@ -205,6 +205,13 @@ class ResultsEndpointTests(unittest.TestCase):
     def server(self):
         return GuiServer(results_root=self.results_root, hostname="WH-station2", run_directory=self.gui_runs)
 
+    def test_data_page_is_served(self):
+        with self.server() as server:
+            status, content_type, body = server.get("/data")
+        self.assertEqual(status, 200)
+        self.assertTrue(content_type.startswith("text/html"))
+        self.assertIn(b"/api/results", body)
+
     def test_lists_this_stations_runs_newest_first(self):
         with self.server() as server:
             status, body = server.get_json("/api/results")

@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Test Data</title>
+  <link rel="stylesheet" href="/static/uplot-1.6.32.min.css">
+  <link rel="stylesheet" href="/static/run_pages.css">
+</head>
+<body>
+<main>
+  <nav class="pages" id="nav">
+    <a href="/">Schedule</a>
+    <a href="/live" data-page="live" hidden>Live</a>
+    <a href="/data" class="current">Data</a>
+  </nav>
+
+  <section class="card">
+    <div class="chart-toolbar">
+      <h1>Saved test runs <span id="station" class="muted"></span></h1>
+      <input id="filter" type="search" placeholder="Filter by name" aria-label="Filter runs by name">
+    </div>
+    <p id="runs-message" class="muted">Loading runs…</p>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Run</th><th>Started</th><th>Duration</th><th>Draws</th><th>Outcome</th></tr></thead>
+        <tbody id="runs"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="run" hidden>
+    <div class="card">
+      <div class="run-header">
+        <div>
+          <h1 id="run-name"></h1>
+          <span id="run-outcome" class="badge"></span>
+          <span id="run-times" class="muted"></span>
+        </div>
+        <div class="muted">Duration: <strong id="run-duration">—</strong></div>
+      </div>
+      <p id="run-loading" class="muted" hidden>Loading run data…</p>
+    </div>
+    <div id="tiles" class="tiles"></div>
+    <div class="card">
+      <div class="chart-toolbar">
+        <h2>Charts</h2>
+        <span class="muted">Drag to zoom; double-click to reset.
+          <button id="reset-zoom" type="button">Reset zoom</button></span>
+      </div>
+      <div id="charts"></div>
+    </div>
+    <div class="card">
+      <h2>Water draws</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Draw</th><th>Type</th><th>Started</th><th>Duration</th><th>Volume</th><th>Peak outlet</th><th>Stop reason</th><th>Release</th></tr></thead>
+          <tbody id="draws"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Files</h2>
+      <div id="downloads" class="file-links"></div>
+      <div id="plots" class="plots"></div>
+    </div>
+    <div class="card">
+      <h2>Events</h2>
+      <ul id="events" class="events"></ul>
+    </div>
+  </section>
+</main>
+
+<script src="/static/uplot-1.6.32.iife.min.js"></script>
+<script src="/static/run_pages.js"></script>
+<script>
+"use strict";
+const $ = selector => document.querySelector(selector);
+let runs = [];
+let charts = null;
+let selected = null;
+
+function fileUrl(run, name) {
+  return `/api/results/${encodeURIComponent(run)}/files/${encodeURIComponent(name)}`;
+}
+
+function renderRuns() {
+  const filter = $("#filter").value.trim().toLowerCase();
+  const visible = runs.filter(run => run.name.toLowerCase().includes(filter));
+  $("#runs-message").textContent = runs.length === 0
+    ? "No saved runs on this station yet."
+    : visible.length === 0 ? "No runs match the filter." : "";
+  $("#runs").replaceChildren(...visible.map(run => {
+    const row = el("tr", {class: `selectable${run.name === selected ? " selected" : ""}`},
+      el("td", {text: run.name}),
+      el("td", {text: fmtTime(run.start, true)}),
+      el("td", {text: fmtDuration(run.duration_seconds)}),
+      el("td", {text: String(run.draws)}),
+      el("td", {}, el("span", {class: `badge ${run.outcome || ""}`, text: run.outcome || "unknown"})));
+    row.onclick = () => openRun(run.name);
+    return row;
+  }));
+}
+
+async function loadRuns() {
+  try {
+    const response = await fetch("/api/results", {cache: "no-store"});
+    const body = await response.json();
+    runs = body.runs;
+    $("#station").textContent = body.station_directory ? `(${body.station_directory})` : "";
+  } catch (_) {
+    $("#runs-message").textContent = "Could not load the run list.";
+    return;
+  }
+  renderRuns();
+}
+
+function renderFiles(name, files) {
+  const downloads = files.filter(file => file.type !== "png");
+  const plots = files.filter(file => file.type === "png");
+  $("#downloads").replaceChildren(...downloads.map(file =>
+    el("a", {href: fileUrl(name, file.name), download: file.name, text: file.name})));
+  $("#plots").replaceChildren(...plots.map(file =>
+    el("figure", {},
+      el("a", {href: fileUrl(name, file.name), target: "_blank", rel: "noopener"},
+        el("img", {src: fileUrl(name, file.name), alt: file.name, loading: "lazy"})),
+      el("figcaption", {class: "muted", text: file.name}))));
+  if (!files.length) $("#downloads").append(el("span", {class: "muted", text: "No files."}));
+}
+
+async function openRun(name) {
+  selected = name;
+  renderRuns();
+  history.replaceState(null, "", `/data?run=${encodeURIComponent(name)}`);
+  $("#run").hidden = false;
+  $("#run-name").textContent = name;
+  $("#run-loading").hidden = false;
+  if (!charts) charts = new RunCharts($("#charts"));
+  let body;
+  try {
+    const response = await fetch(`/api/results/${encodeURIComponent(name)}/data`, {cache: "no-store"});
+    if (!response.ok) throw new Error((await response.json()).error || response.statusText);
+    body = await response.json();
+  } catch (error) {
+    $("#run-loading").textContent = `Could not load this run: ${error.message}`;
+    return;
+  }
+  if (selected !== name) return;  // another run was chosen while this one loaded
+  $("#run-loading").hidden = true;
+  const stats = body.stats;
+  const outcome = stats.finished ? stats.finished.status : "unfinished";
+  $("#run-outcome").textContent = outcome;
+  $("#run-outcome").className = `badge ${outcome}`;
+  $("#run-times").textContent = stats.test_start
+    ? `${fmtTime(stats.test_start, true)} – ${fmtTime(stats.finished ? stats.finished.t : stats.last_data, true)}` : "";
+  $("#run-duration").textContent = fmtDuration(stats.elapsed_seconds);
+  charts.reset();
+  charts.append(body.appended);
+  renderTiles($("#tiles"), stats, {live: false});
+  renderDraws($("#draws"), stats.draws);
+  renderEvents($("#events"), body.appended.events || [], 1000);
+  renderFiles(name, body.files);
+}
+
+$("#filter").oninput = renderRuns;
+$("#reset-zoom").onclick = () => charts && charts.resetZoom();
+setupNav($("#nav"));
+loadRuns().then(() => {
+  const requested = new URLSearchParams(location.search).get("run");
+  if (requested) openRun(requested);
+});
+</script>
+</body>
+</html>

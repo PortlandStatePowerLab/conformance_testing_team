@@ -54,6 +54,9 @@ nav.pages a.live::before { content: "● "; color: #cf222e; }
 .in-range { color: #1a7f37; }
 .file-links { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
 .plots { display: grid; grid-template-columns: repeat(auto-fit, minmax(28rem, 1fr)); gap: 1rem; }
+.plots figure { margin: 0; }
+.plots figcaption { font-size: .8rem; margin-top: .25rem; }
+.chart-toolbar input[type="search"] { min-width: 16rem; }
 .plots img { width: 100%; border: 1px solid #d8dde7; border-radius: .4rem; background: white; }
 #progress { display: flex; align-items: center; gap: .75rem; margin-top: .75rem; flex-wrap: wrap; }
 #progress progress { width: 18rem; height: .9rem; }
