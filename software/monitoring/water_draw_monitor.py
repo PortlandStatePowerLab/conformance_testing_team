@@ -37,6 +37,11 @@ TEMP_ARM_MARGIN_F = 0.1
 TEMP_CONFIRMATION_SAMPLES = 20
 MAX_INVALID_TEMP_SAMPLES = 20
 TEMPERATURE_COMPARISON_EPSILON_F = 1e-6
+# DOE first-hour rating records outlet temperature from 15 s after a draw starts;
+# the "peak" stop rule takes T*max,i from those samples.
+PEAK_START_SECONDS = 15.0
+STOP_RULE_SETPOINT = "setpoint"
+STOP_RULE_PEAK = "peak"
 
 EXIT_SUCCESS = 0
 EXIT_MAX_RUNTIME = 2
@@ -102,6 +107,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--target-gal", type=positive_float)
     parser.add_argument("--temp-set-f", type=float)
     parser.add_argument("--temp-drop-f", type=positive_float)
+    parser.add_argument(
+        "--stop-rule",
+        choices=(STOP_RULE_SETPOINT, STOP_RULE_PEAK),
+        default=STOP_RULE_SETPOINT,
+        help=(
+            "temp_drop only: stop at setpoint minus drop (default), or at the "
+            "draw's own peak outlet temperature (from 15 s) minus drop (DOE FHR)"
+        ),
+    )
     parser.add_argument("--output-csv", type=Path)
     parser.add_argument(
         "--sensor-configuration",
@@ -164,6 +178,8 @@ def validate_draw_arguments(args: argparse.Namespace) -> None:
             raise ValueError("Temp Drop draw requires finite --temp-set-f")
         if args.temp_drop_f is None:
             raise ValueError("Temp Drop draw requires --temp-drop-f")
+    if args.stop_rule == STOP_RULE_PEAK and args.draw_type != "temp_drop":
+        raise ValueError("--stop-rule peak applies only to Temp Drop draws")
 
 
 def default_output_path(event_id: str, directory: Path) -> Path:
@@ -266,6 +282,8 @@ def run_draw(args: argparse.Namespace, stop_event: threading.Event) -> int:
         low_flow_start: float | None = None
         temperature_armed = False
         stop_temp_count = 0
+        peak_hot_temp_f: float | None = None
+        peak_stop_temp_f: float | None = None
         invalid_temp_count = 0
         stop_reason = "sensor_error"
         exit_code = EXIT_SENSOR_ERROR
@@ -295,9 +313,12 @@ def run_draw(args: argparse.Namespace, stop_event: threading.Event) -> int:
                         "draw_type": args.draw_type,
                         "temp_set_f": args.temp_set_f,
                         "temp_drop_f": args.temp_drop_f,
+                        "stop_rule": args.stop_rule if args.draw_type == "temp_drop" else None,
+                        # With the peak rule the stop temperature is only known during the draw.
                         "stop_temp_f": (
                             args.temp_set_f - args.temp_drop_f
-                            if args.draw_type == "temp_drop" else None
+                            if args.draw_type == "temp_drop" and args.stop_rule == STOP_RULE_SETPOINT
+                            else None
                         ),
                     }
                 ),
@@ -357,6 +378,19 @@ def run_draw(args: argparse.Namespace, stop_event: threading.Event) -> int:
                         if invalid_temp_count >= MAX_INVALID_TEMP_SAMPLES:
                             stop_reason = "temperature_sensor_unavailable"
                             exit_code = EXIT_SENSOR_ERROR
+                    elif args.stop_rule == STOP_RULE_PEAK:
+                        invalid_temp_count = 0
+                        if elapsed >= PEAK_START_SECONDS:
+                            peak_hot_temp_f = (
+                                hot_temp_f if peak_hot_temp_f is None
+                                else max(peak_hot_temp_f, hot_temp_f)
+                            )
+                            peak_stop_temp_f = peak_hot_temp_f - args.temp_drop_f
+                            stop_temp_count = (
+                                stop_temp_count + 1
+                                if hot_temp_f <= peak_stop_temp_f + TEMPERATURE_COMPARISON_EPSILON_F
+                                else 0
+                            )
                     else:
                         invalid_temp_count = 0
                         arm_temp_f = temperature_arm_threshold_f(
@@ -463,6 +497,8 @@ def run_draw(args: argparse.Namespace, stop_event: threading.Event) -> int:
                         "final_hot_temp_f": (
                             last_snapshot.hot_temp_f if last_snapshot is not None else None
                         ),
+                        "peak_hot_temp_f": peak_hot_temp_f,
+                        "stop_temp_f": peak_stop_temp_f,
                         "exit_code": exit_code,
                     }
                 ),

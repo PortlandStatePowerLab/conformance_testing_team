@@ -102,8 +102,13 @@ it does not override OpState, except for FHR Temp Drop draws (below).
 `FHR Temp Drop` implements the DOE first-hour rating rule for heat pump water
 heaters with supplemental resistive heating: start each successive draw
 immediately after the first of either the compressor or the uppermost
-resistive element cuts out. It uses the same fields and stop rule as Temp Drop
-(Temp Drop and Max time). The first FHR Temp Drop needs a fixed start time;
+resistive element cuts out. It uses the same fields as Temp Drop (Temp Drop
+and Max time), but stops as the DOE procedure requires: when the outlet falls
+to the draw's own maximum outlet temperature (T*max,i, taken from 15 seconds
+after the valve opens) minus the Temp Drop value, held for 20 consecutive
+samples. Regular Temp Drop draws still stop at the station setpoint minus the
+Temp Drop value. The peak and stop temperature of each FHR draw are recorded in
+its `WATER_DRAW_STOPPED` log line. The first FHR Temp Drop needs a fixed start time;
 later ones must use `TBD` and may follow a Volume, Temp Drop, or FHR Temp Drop
 draw (not a Cut-in).
 

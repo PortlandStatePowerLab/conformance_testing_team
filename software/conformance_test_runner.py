@@ -954,6 +954,9 @@ def _launch_water_draw(
             "--temp-drop-f", str(event.temp_drop_f),
             "--max-run-minutes", str(event.max_draw_minutes),
         ])
+        if event.draw_type == FHR_TEMP_DROP:
+            # DOE FHR: stop 15 F (the Temp Drop value) below this draw's own peak.
+            command.extend(["--stop-rule", "peak"])
     elif getattr(event, "draw_type", "volume") == "cut-in":
         command.extend(["--max-run-minutes", str(event.max_draw_minutes)])
     else:

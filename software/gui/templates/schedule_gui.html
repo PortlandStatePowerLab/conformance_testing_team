@@ -459,7 +459,15 @@ function updateView() {
     row.querySelector('[data-field="estimate"] span').textContent = formatDuration((volume / flow) * 60);
     const drop = Number(rowValue(row, "temp_drop_f"));
     row.querySelector('[data-field="temp_set_f"] input').value = temperatureSetpointF ?? "";
-    row.querySelector('[data-field="stop_temp_f"] input').value = Number.isFinite(temperatureSetpointF) && drop > 0 ? (temperatureSetpointF - drop).toFixed(1) : "";
+    const stopTempInput = row.querySelector('[data-field="stop_temp_f"] input');
+    if (isFhrTempDrop) {
+      // DOE FHR: each draw stops at its own peak outlet temperature minus the drop.
+      stopTempInput.type = "text";
+      stopTempInput.value = drop > 0 ? `peak − ${drop}` : "";
+    } else {
+      stopTempInput.type = "number";
+      stopTempInput.value = Number.isFinite(temperatureSetpointF) && drop > 0 ? (temperatureSetpointF - drop).toFixed(1) : "";
+    }
   }
   document.querySelector("#cta-empty").hidden = ctaBody.rows.length !== 0;
   document.querySelector("#water-empty").hidden = waterBody.rows.length !== 0;
@@ -470,7 +478,7 @@ function updateView() {
     let details = row.phase || "";
     if (row.action === "water_draw") {
       if (row.draw_type === "Temp Drop") details = `${row.temp_drop_f || "?"}°F drop; max ${row.max_draw_minutes || "?"} min`;
-      else if (row.draw_type === "FHR Temp Drop") details = `${String(row.time_after_start).toUpperCase() === "TBD" ? "starts at first heater cut-out; " : ""}${row.temp_drop_f || "?"}°F drop; max ${row.max_draw_minutes || "?"} min`;
+      else if (row.draw_type === "FHR Temp Drop") details = `${String(row.time_after_start).toUpperCase() === "TBD" ? "starts at first heater cut-out; " : ""}stops ${row.temp_drop_f || "?"}°F below its peak; max ${row.max_draw_minutes || "?"} min`;
       else if (row.draw_type === "Cut-in") details = `cut-in; valve-open max ${row.max_draw_minutes || "?"} min; 12 h recovery watchdog`;
       else details = `${row.target_volume_gal || "?"} gal at ${row.expected_flow_gpm || "?"} GPM`;
     }
