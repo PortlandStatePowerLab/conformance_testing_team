@@ -136,6 +136,15 @@ class LiveEndpointTests(unittest.TestCase):
             _, resent = server.get_json("/api/live?cursor=not-json")
             self.assertEqual(len(resent["appended"]["power_w"]), 2)
 
+    def test_live_includes_runner_progress_when_available(self):
+        self.set_run("running")
+        with GuiServer(run_directory=self.gui_runs) as server:
+            self.assertIsNone(server.get_json("/api/live")[1]["progress"])
+            (self.gui_runs / "run-1" / "runner_progress.json").write_text(
+                json.dumps({"percent": 42.0, "phase": "event"}), encoding="utf-8")
+            progress = server.get_json("/api/live")[1]["progress"]
+        self.assertEqual(progress, {"percent": 42.0, "phase": "event"})
+
     def test_live_page_is_served(self):
         with GuiServer(run_directory=self.gui_runs) as server:
             status, content_type, body = server.get("/live")

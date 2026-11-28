@@ -19,6 +19,7 @@ from software.conformance_test_runner import (
     clock_text,
     generate_final_outputs,
     publish_run_results,
+    progress_fields,
     progress_text,
     prepare_master_schedule,
     safe_identifier,
@@ -409,6 +410,36 @@ class ConformanceTestRunnerTests(unittest.TestCase):
 
         reporter.finish(2, "completed")
         self.assertTrue(output.getvalue().endswith("\n"))
+
+    def test_gui_progress_file_is_written_every_few_seconds(self):
+        events = load_schedule(MASTER_SCHEDULE)
+        clock = [100.0]
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict("os.environ", {"CONFORMANCE_GUI_STAGE_PATH": f"{directory}/runner_stage.json"}), \
+                patch("software.conformance_test_runner.time.monotonic", side_effect=lambda: clock[0]):
+            progress_path = Path(directory) / "runner_progress.json"
+            reporter = ProgressReporter(events, stream=io.StringIO())
+            reporter.update(60)
+            first = json.loads(progress_path.read_text())
+            clock[0] += 2
+            reporter.update(62)
+            self.assertEqual(json.loads(progress_path.read_text())["elapsed_seconds"], 60)
+            clock[0] += 5
+            reporter.update(67)
+            later = json.loads(progress_path.read_text())
+            self.assertFalse(Path(directory, "runner_stage.json").exists())
+
+        self.assertEqual(first["elapsed_seconds"], 60)
+        self.assertEqual(first["status"], "running")
+        self.assertIn("next_event_id", first)
+        self.assertIn("updated_at", first)
+        self.assertEqual(later["elapsed_seconds"], 67)
+
+    def test_progress_fields_match_progress_text(self):
+        events = load_schedule(MASTER_SCHEDULE)
+        fields = progress_fields(events, 60)
+        self.assertIn(f"{fields['percent']:5.1f}%", progress_text(events, 60))
+        self.assertIn(f"phase {fields['phase']}", progress_text(events, 60))
 
     def test_clock_text_supports_tests_longer_than_one_day(self):
         self.assertEqual(clock_text(25 * 3600), "25:00:00")

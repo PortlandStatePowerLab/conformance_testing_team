@@ -34,6 +34,10 @@
           <div>Updated: <span id="updated">—</span></div>
         </div>
       </div>
+      <div id="progress" hidden>
+        <progress id="progress-bar" max="100" value="0"></progress>
+        <span id="progress-text" class="muted"></span>
+      </div>
     </div>
     <div id="connection" class="card warnings" hidden>Connection lost — the test continues on the station. Retrying…</div>
     <div id="warnings" class="card warnings" hidden><ul id="warning-list"></ul></div>
@@ -99,6 +103,17 @@ function showNoRun(run) {
   }
   runId = null;
   cursor = null;
+}
+
+function showProgress(progress) {
+  $("#progress").hidden = !progress;
+  if (!progress) return;
+  $("#progress-bar").value = progress.percent;
+  const remaining = `${progress.remaining_is_estimate ? "estimated " : ""}${fmtDuration(progress.remaining_seconds)} remaining`;
+  const next = progress.next_event_id
+    ? `next ${progress.next_event_id} in ${fmtDuration(progress.next_event_in_seconds)}` : "no further scheduled events";
+  $("#progress-text").textContent =
+    `${progress.percent.toFixed(1)}% · ${remaining} · phase ${progress.phase} · ${next}`;
 }
 
 function showRun(run, stats) {
@@ -167,6 +182,7 @@ async function poll() {
     cursor = body.cursor;
   }
   showRun(run, body.stats);
+  showProgress(body.progress);
   schedule(POLL_MS);
 }
 

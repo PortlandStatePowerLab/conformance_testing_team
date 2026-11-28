@@ -170,6 +170,17 @@ def current_run(run_directory: Path) -> dict[str, Any] | None:
         return {"state": "unknown", "error": "run status could not be read"}
 
 
+def current_run_progress(run_directory: Path, run: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the runner's latest schedule progress for the current run, if any."""
+    run_id = run.get("run_id")
+    if not run_id:
+        return None
+    try:
+        return _read_json(run_directory / str(run_id) / "runner_progress.json")
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+
+
 def run_is_active(run_directory: Path) -> bool:
     run = current_run(run_directory)
     return bool(run and run.get("state") in ACTIVE_RUN_STATES)
@@ -642,7 +653,8 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
         except OSError as exc:
             self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": f"run data could not be read: {exc}", "run": run})
             return
-        self._json(HTTPStatus.OK, {"run": run, **payload})
+        progress = current_run_progress(self.run_directory, run)
+        self._json(HTTPStatus.OK, {"run": run, "progress": progress, **payload})
 
     def _send_static(self, name: str) -> None:
         """Serve one vendored file directly inside STATIC_DIRECTORY by exact name."""
