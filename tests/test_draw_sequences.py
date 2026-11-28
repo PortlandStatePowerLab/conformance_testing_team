@@ -96,9 +96,11 @@ class DrawSequenceTests(unittest.TestCase):
             with self.subTest(previous=previous), self.assertRaisesRegex(ScheduleValidationError, "must use TBD"):
                 self.load([(previous, "00:10:00"), ("FHR Temp Drop", "01:30:00")])
 
-    def test_fhr_temp_drop_cannot_follow_cut_in(self):
-        with self.assertRaisesRegex(ScheduleValidationError, "cannot directly follow a Cut-in"):
-            self.load([("Cut-in", "TBD"), ("FHR Temp Drop", "TBD")])
+    def test_fhr_temp_drop_may_follow_cut_in_preconditioning(self):
+        events = self.load([("Cut-in", "TBD"), ("FHR Temp Drop", "TBD"), ("FHR Temp Drop", "TBD")])
+        draws = [event for event in events if event.event_type == "water_draw"]
+        self.assertEqual([event.draw_type for event in draws], ["cut-in", "fhr temp drop", "fhr temp drop"])
+        self.assertTrue(all(event.dependent_end for event in draws))
 
     def test_fixed_volume_sequence_is_unchanged(self):
         events = self.load([("Volume", "00:10:00"), ("Volume", "00:20:00")], end="01:00:00")

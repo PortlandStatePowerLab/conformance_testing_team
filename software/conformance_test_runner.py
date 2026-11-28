@@ -87,6 +87,9 @@ DEFAULT_GIT_TIMEOUT_SECONDS = 60.0
 GUI_STAGE_PATH_ENV = "CONFORMANCE_GUI_STAGE_PATH"
 GUI_PROGRESS_FILENAME = "runner_progress.json"
 GUI_PROGRESS_INTERVAL_SECONDS = 5.0
+# DOE first-hour rating without internal tank sensors: the first draw starts
+# 5 minutes after the cut-out that follows the preconditioning (Cut-in) draw.
+FHR_FIRST_DRAW_DELAY_SECONDS = 5 * 60
 
 
 def _archive_station_equipment(
@@ -993,6 +996,9 @@ def _launch_water_draw(
             "--temp-drop-f", str(event.temp_drop_f),
             "--max-run-minutes", str(event.max_draw_minutes),
         ])
+        if event.draw_type == FHR_TEMP_DROP:
+            # DOE FHR: stop 15 F (the Temp Drop value) below this draw's own peak.
+            command.extend(["--stop-rule", "peak"])
     elif getattr(event, "draw_type", "volume") == "cut-in":
         command.extend(["--max-run-minutes", str(event.max_draw_minutes)])
     else:
@@ -1215,6 +1221,7 @@ def run_hardware_test(
         recovery: DrawRecovery | None = None
         # FHR Temp Drop draws are released by the first heater cut-out instead of DrawRecovery.
         fhr_release: FirstCutOutRelease | None = None
+        fhr_first_draw_at: float | None = None
         power_reader = PowerCsvReader(power_csv)
         latest_power_watts: float | None = None
         latest_power_at: float | None = None
@@ -1443,14 +1450,22 @@ def run_hardware_test(
                         event_id=completed_cut_in_id,
                         details={"operational_state": update.operational_state},
                     )
-                    if (
-                        next_draw_index < len(draws)
-                        and draws[next_draw_index].dependent_end
-                    ):
-                        released_draw_ids.add(draws[next_draw_index].event_id)
+                    following = draws[next_draw_index] if next_draw_index < len(draws) else None
+                    message = "Cut-in recovery complete; starting the dependent water draw."
+                    if following is not None and following.dependent_end and following.draw_type == FHR_TEMP_DROP:
+                        # DOE FHR: the first draw starts 5 minutes after this cut-out.
+                        fhr_first_draw_at = time.monotonic() + FHR_FIRST_DRAW_DELAY_SECONDS
+                        logger.record(
+                            "fhr_first_draw_scheduled", "waiting", event_id=following.event_id,
+                            details={"delay_seconds": FHR_FIRST_DRAW_DELAY_SECONDS,
+                                     "after_cut_out_of": completed_cut_in_id},
+                        )
+                        message = "Cut-in recovery complete; FHR draw starts 5 minutes after cut-out."
+                    elif following is not None and following.dependent_end:
+                        released_draw_ids.add(following.event_id)
                     _write_gui_stage(
                         "running",
-                        "Cut-in recovery complete; starting the dependent water draw.",
+                        message,
                         cut_in_phase=None,
                         recovery_deadline_at=None,
                         result_directory=str(run_directory),
@@ -1569,6 +1584,15 @@ def run_hardware_test(
                     released_draw_ids.add(draws[next_draw_index].event_id)
                     logger.record("draw_recovery", "completed")
                     recovery = None
+
+            if fhr_first_draw_at is not None and time.monotonic() >= fhr_first_draw_at:
+                first_fhr = draws[next_draw_index]
+                released_draw_ids.add(first_fhr.event_id)
+                logger.record(
+                    "draw_release", "released", event_id=first_fhr.event_id,
+                    details={"trigger": "cut_out_plus_5_min", "delay_seconds": FHR_FIRST_DRAW_DELAY_SECONDS},
+                )
+                fhr_first_draw_at = None
 
             if fhr_release is not None:
                 fhr_action = fhr_release.action(time.monotonic())

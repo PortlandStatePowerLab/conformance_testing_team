@@ -1,7 +1,10 @@
 import csv
+import io
+import json
 import tempfile
 import threading
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -17,6 +20,7 @@ from software.monitoring.water_draw_monitor import (
     integrate_volume_gallons,
     run_draw,
     temperature_arm_threshold_f,
+    validate_draw_arguments,
 )
 
 
@@ -61,6 +65,70 @@ class WaterDrawTests(unittest.TestCase):
                 rows = list(csv.DictReader(handle))
             self.assertEqual(rows[-1]["stop_reason"], "temperature_threshold_reached")
             self.assertEqual(len([row for row in rows if row["status"] == "drawing"]), len(snapshots))
+
+    def run_peak_draw(self, temperatures):
+        """Run a peak-rule Temp Drop draw with 0.5 s samples; return (result, drawing rows, stopped record)."""
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "draw.csv"
+            args = build_parser().parse_args([
+                "--event-id", "draw_2", "--draw-type", "temp_drop", "--stop-rule", "peak",
+                "--temp-set-f", "125", "--temp-drop-f", "15",
+                "--max-run-minutes", "60", "--output-csv", str(output), "--enable-output",
+            ])
+            base = dict(
+                hot_raw_counts=100, cold_raw_counts=200, flow_raw_counts=300,
+                ambient_raw_counts=400, hot_temp_c=50.0, cold_temp_c=20.0,
+                cold_temp_f=68.0, ambient_temp_c=22.0, ambient_temp_f=71.6, flow_gpm=3.0,
+            )
+            snapshots = [SensorSnapshot(hot_temp_f=value, **base) for value in temperatures]
+            sensor_reader = Mock()
+            sensor_reader.get_sensor_snapshot.side_effect = [snapshots[0], *snapshots]
+            session = SimpleNamespace(reader=sensor_reader, close=Mock())
+            times = [0.0] + [index * 0.5 for index in range(1, len(snapshots) + 1)] + [999.0]
+            output_lines = io.StringIO()
+            with (
+                patch("software.monitoring.water_draw_monitor.build_gpio_valve", return_value=Mock()),
+                patch("software.monitoring.water_draw_monitor.build_station_sensor_session", return_value=session),
+                patch("software.monitoring.water_draw_monitor.time.monotonic", side_effect=times),
+                redirect_stdout(output_lines),
+            ):
+                stop_event = Mock()
+                stop_event.is_set.return_value = False
+                result = run_draw(args, stop_event)
+            with output.open("r", encoding="utf-8", newline="") as handle:
+                rows = list(csv.DictReader(handle))
+        stopped = next(
+            json.loads(line.split(" ", 1)[1]) for line in output_lines.getvalue().splitlines()
+            if line.startswith("WATER_DRAW_STOPPED ")
+        )
+        return result, [row for row in rows if row["status"] == "drawing"], stopped
+
+    def test_peak_rule_stops_fifteen_below_the_draws_own_peak(self):
+        # Samples 1-29 are before 15 s (a 125 F spike there is ignored); peak 118 F;
+        # 109 F would have stopped the setpoint rule (110 F) but is above 118 - 15.
+        temperatures = [100.0, 125.0] + [100.0] * 27 + [118.0] * 10 + [109.0] * 20 + [103.0] * 20
+        result, drawing, stopped = self.run_peak_draw(temperatures)
+        self.assertEqual(result, EXIT_SUCCESS)
+        self.assertEqual(len(drawing), len(temperatures))
+        self.assertEqual(stopped["stop_reason"], "temperature_threshold_reached")
+        self.assertEqual(stopped["peak_hot_temp_f"], 118.0)
+        self.assertEqual(stopped["stop_temp_f"], 103.0)
+
+    def test_peak_rule_stops_when_peak_is_below_setpoint_threshold(self):
+        # The setpoint rule never arms below 110.1 F and would run to Max time.
+        temperatures = [90.0] * 29 + [108.0] * 10 + [93.0] * 20
+        result, drawing, stopped = self.run_peak_draw(temperatures)
+        self.assertEqual(result, EXIT_SUCCESS)
+        self.assertEqual(stopped["stop_reason"], "temperature_threshold_reached")
+        self.assertEqual(stopped["stop_temp_f"], 93.0)
+        self.assertEqual(len(drawing), len(temperatures))
+
+    def test_peak_rule_requires_temp_drop(self):
+        args = build_parser().parse_args([
+            "--event-id", "draw_1", "--draw-type", "volume", "--target-gal", "1", "--stop-rule", "peak",
+        ])
+        with self.assertRaises(ValueError):
+            validate_draw_arguments(args)
 
     def test_nominal_flow_integration(self):
         self.assertAlmostEqual(integrate_volume_gallons(3.0, 0.5), 0.025)

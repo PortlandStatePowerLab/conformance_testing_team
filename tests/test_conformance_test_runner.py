@@ -444,6 +444,22 @@ class ConformanceTestRunnerTests(unittest.TestCase):
     def test_clock_text_supports_tests_longer_than_one_day(self):
         self.assertEqual(clock_text(25 * 3600), "25:00:00")
 
+    def test_only_fhr_temp_drop_uses_the_peak_stop_rule(self):
+        commands = {}
+        with tempfile.TemporaryDirectory() as directory:
+            equipment = Path(directory) / "equipment.json"
+            equipment.write_text(json.dumps({"temperature_setpoint_f": 125}), encoding="utf-8")
+            for draw_type in ("temp drop", "fhr temp drop"):
+                event = SimpleNamespace(event_id="draw", draw_type=draw_type, temp_drop_f=15.0, max_draw_minutes=60.0)
+                with patch("software.conformance_test_runner.start_process") as start_process:
+                    _launch_water_draw(event, Path(directory), enable_output=False,
+                                       sensor_configuration=None, equipment_configuration=equipment)
+                commands[draw_type] = start_process.call_args.args[1]
+        for command in commands.values():
+            self.assertEqual(command[command.index("--draw-type") + 1], "temp_drop")
+        self.assertNotIn("--stop-rule", commands["temp drop"])
+        self.assertEqual(commands["fhr temp drop"][commands["fhr temp drop"].index("--stop-rule") + 1], "peak")
+
     def test_water_draw_receives_archived_sensor_configuration(self):
         event = SimpleNamespace(event_id="water_draw_1", target_volume_gal=5.0)
         with tempfile.TemporaryDirectory() as directory:
