@@ -60,6 +60,7 @@ from software.runtime.first_cut_out_release import (
 from software.runtime.power_csv_reader import PowerCsvReader
 
 from software.helpers.pacific_time import pacific_filename_timestamp, pacific_timestamp
+from software.station.equipment_metadata import FHR_ELEMENT_RELEASE_FIELD, fhr_release_on_element_cut_out
 from software.station.station_identity import station_results_directory
 
 
@@ -1066,6 +1067,8 @@ def run_hardware_test(
     archived_station_calibration = _archive_station_calibration(run_directory)
     if archived_equipment is None:
         print("EQUIPMENT_SNAPSHOT_WARNING station equipment not available", file=sys.stderr)
+    # Whether FHR draws may start at element cut-out on this heater (see equipment README).
+    fhr_element_release = True
     if any(event.draw_type in TEMP_DROP_TYPES for event in events):
         if archived_equipment is None:
             raise RuntimeError("Temp Drop schedule requires station equipment configuration")
@@ -1073,6 +1076,10 @@ def run_hardware_test(
         setpoint = equipment.get("temperature_setpoint_f")
         if isinstance(setpoint, bool) or not isinstance(setpoint, (int, float)) or not math.isfinite(float(setpoint)):
             raise RuntimeError("Temp Drop schedule requires finite temperature_setpoint_f")
+        try:
+            fhr_element_release = fhr_release_on_element_cut_out(equipment)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
     if args.master_schedule.suffix.lower() == ".xlsx":
         shutil.copy2(args.master_schedule, run_directory / "master_schedule.xlsx")
     shutil.copy2(canonical_schedule, run_directory / "master_schedule.csv")
@@ -1549,16 +1556,21 @@ def run_hardware_test(
                     and next_draw.dependent_end
                     and completed_event.draw_type != "cut-in"
                 ):
-                    fhr_release = FirstCutOutRelease(time.monotonic())
+                    fhr_release = FirstCutOutRelease(time.monotonic(), element_release=fhr_element_release)
                     now = time.monotonic()
                     if latest_state_at is not None and now - latest_state_at <= STATE_FRESHNESS_SECONDS:
                         fhr_release.observe_state(latest_state, now)
                     if latest_power_at is not None and now - latest_power_at <= POWER_FRESHNESS_SECONDS:
                         fhr_release.observe_power(latest_power_watts, now)
-                    _write_gui_stage("running", "Water draw complete; waiting for first heater cut-out.",
-                                     result_directory=str(run_directory))
+                    _write_gui_stage(
+                        "running",
+                        "Water draw complete; waiting for first heater cut-out."
+                        if fhr_element_release
+                        else "Water draw complete; waiting for compressor cut-out (element release disabled for this heater).",
+                        result_directory=str(run_directory))
                     logger.record("fhr_release", "waiting", event_id=next_draw.event_id,
                                   details={"after_draw": completed_draw_id, "phase": fhr_release.phase,
+                                           FHR_ELEMENT_RELEASE_FIELD: fhr_element_release,
                                            **threshold_details()})
                 elif completed_draw_id == dependent_draw_id or (
                     completed_event.draw_type in TEMP_DROP_TYPES | {"volume"} and following_dependent
@@ -1599,8 +1611,14 @@ def run_hardware_test(
                 fhr_draw_id = draws[next_draw_index].event_id
                 for name, details in fhr_release.pop_events():
                     if name == "released":
+                        # The DOE 125 +/- 5 F condition applies only to element cut-out releases.
+                        condition = (
+                            "assumed_not_measured" if details.get("trigger") == "element_cut_out"
+                            else "not_applicable"
+                        )
                         logger.record("draw_release", "released", event_id=fhr_draw_id,
-                                      details={**details, "temperature_condition": "assumed_not_measured"})
+                                      details={**details, "temperature_condition": condition,
+                                               FHR_ELEMENT_RELEASE_FIELD: fhr_element_release})
                     else:
                         logger.record(name, "observed", event_id=fhr_draw_id, details=details)
                         _write_gui_stage("running", "FHR draw release: " + name.replace("_", " "),

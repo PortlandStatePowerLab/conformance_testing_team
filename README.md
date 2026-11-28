@@ -96,6 +96,11 @@ A fixed Test End still stops the test at the scheduled time.
 OpState controls recovery (running: 1/2/3/7/12/13; idle: 0/4/6/8/11/14).
 Electrical power continues to be recorded in `power.csv` as supporting evidence;
 it does not override OpState, except for FHR Temp Drop draws (below).
+Invalid states, failed reads, and readings older
+than two minutes cannot release a dependent draw or complete observation. If
+fresh states remain unavailable, the wait fails after the observation deadline
+plus 12 hours. Schedule duration previews include recovery allowances and are
+estimates, not the actual start times of TBD draws.
 
 ### FHR Temp Drop draws
 
@@ -130,16 +135,22 @@ cannot release a draw. The 30-minute heating window, 12-hour recovery limit,
 and test-ending behavior match other TBD draws.
 
 DOE only allows the element cut-out start when the water above the thermostat
-is within 125 ± 5 °F. The stations cannot measure that, so it is assumed:
-each release is logged in `orchestrator_events.csv` as `draw_release` with its
-`trigger` (`element_cut_out` or `compressor_cut_out`) and
-`temperature_condition` `assumed_not_measured`. The event timeline reports the
-peak outlet temperature in the first 60 seconds of each draw released by
-element cut-out and whether it was in range, as after-the-fact evidence. Invalid states, failed reads, and readings older
-than two minutes cannot release a dependent draw or complete observation. If
-fresh states remain unavailable, the wait fails after the observation deadline
-plus 12 hours. Schedule duration previews include recovery allowances and are
-estimates, not the actual start times of TBD draws.
+is within 125 ± 5 °F; otherwise the next draw starts when the compressor cuts
+out. The stations cannot measure that temperature before a draw, so:
+
+* By default the condition is assumed. Each release is logged in
+  `orchestrator_events.csv` as `draw_release` with its `trigger`
+  (`element_cut_out` or `compressor_cut_out`) and `temperature_condition`
+  (`assumed_not_measured` for element cut-out, `not_applicable` otherwise).
+  The event timeline and Data page report the peak outlet temperature in the
+  first 60 seconds of each draw released by element cut-out and whether it was
+  in range, as after-the-fact evidence.
+* For a heater known not to meet it, set
+  `"fhr_release_on_element_cut_out": false` in its private equipment record
+  (see `saved_data/equipment/README.md`). Element on/off is then still logged,
+  but FHR draws start only at compressor cut-out (fresh idle OpState). HPWH-C
+  is an example: on 2026-11-27 its element cut out with the top of the tank at
+  about 113-115 °F.
 
 Completed tests also generate `water_draw_temperature.png` when draw data
 contains recorded water flow and outlet temperatures. The image has one panel

@@ -26,6 +26,18 @@ class FirstCutOutReleaseTests(unittest.TestCase):
         self.assertEqual(events[1][1], {"power_before_watts": ELEMENT, "power_after_watts": COMPRESSOR})
         self.assertEqual(release.pop_events(), [])
 
+    def test_element_cut_out_is_only_logged_when_element_release_is_disabled(self):
+        release = FirstCutOutRelease(0.0, element_release=False)
+        release.observe_power(ELEMENT, 10.0)
+        release.observe_power(COMPRESSOR, 600.0)
+        self.assertIsNone(release.action(600.0 + CUT_OUT_DEBOUNCE_SECONDS))
+        self.assertEqual(release.phase, "heating")
+        release.observe_state(1, 700.0)
+        release.observe_state(0, 9000.0)
+        self.assertEqual(release.action(9000.0), "next_draw")
+        self.assertEqual(release.trigger, "compressor_cut_out")
+        self.assertEqual([name for name, _ in release.pop_events()], ["element_on", "element_cut_out", "released"])
+
     def test_short_dip_does_not_release(self):
         release = FirstCutOutRelease(0.0)
         release.observe_power(ELEMENT, 10.0)

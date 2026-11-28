@@ -20,7 +20,7 @@ COMPRESSOR_OFF_AT = 9000
 
 
 class FhrReleaseRunnerTests(unittest.TestCase):
-    def simulate(self, power_at, state_at=None, cut_in_first=False):
+    def simulate(self, power_at, state_at=None, cut_in_first=False, equipment_extra=None):
         """Run a schedule with 1 s virtual ticks.
 
         Default: FHR (fixed) -> FHR (TBD) -> TBD end. With ``cut_in_first``:
@@ -31,7 +31,7 @@ class FhrReleaseRunnerTests(unittest.TestCase):
             source = root / "schedule.csv"
             source.write_text("test fixture")
             equipment = root / "WH-station1.json"
-            equipment.write_text(json.dumps(dict(equipment_id="fixture", temperature_setpoint_f=125)))
+            equipment.write_text(json.dumps(dict(equipment_id="fixture", temperature_setpoint_f=125, **(equipment_extra or {}))))
             fixture = Path(__file__).resolve().parents[1] / "software/gui/gui_schedules/FHR-Normal.csv"
             original = load_schedule(fixture)
             first = replace(original[-2], draw_type="fhr temp drop", offset_seconds=0, source_row=3)
@@ -165,6 +165,22 @@ class FhrReleaseRunnerTests(unittest.TestCase):
                     for call in calls if call.args[:2] == ("draw_release", "released")}
         self.assertEqual(triggers, {"fhr_1": "cut_out_plus_5_min", "fhr_2": "element_cut_out"})
         self.assertTrue(any(call.args[:2] == ("run_finished", "completed") for call in calls))
+
+    def test_heater_without_element_release_waits_for_compressor_cut_out(self):
+        def power_at(t):
+            if 100 <= t < 400:
+                return ELEMENT_WATTS
+            return COMPRESSOR_WATTS if 100 <= t < COMPRESSOR_OFF_AT else 0.0
+
+        launched, calls = self.simulate(power_at, equipment_extra={"fhr_release_on_element_cut_out": False})
+        self.assertEqual([item[0] for item in launched], ["water_draw_1", "second"])
+        self.assertGreaterEqual(launched[1][1], COMPRESSOR_OFF_AT)
+        self.assertLess(launched[1][1], COMPRESSOR_OFF_AT + 5)
+        details = self.release_details(calls)
+        self.assertEqual(details[0]["trigger"], "compressor_cut_out")
+        self.assertEqual(details[0]["temperature_condition"], "not_applicable")
+        self.assertIs(details[0]["fhr_release_on_element_cut_out"], False)
+        self.assertTrue(any(call.args[:2] == ("element_cut_out", "observed") for call in calls))
 
 
 if __name__ == "__main__":
