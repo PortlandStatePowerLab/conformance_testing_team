@@ -186,6 +186,24 @@ class RunDataTests(unittest.TestCase):
         self.assertAlmostEqual(draw["inlet_avg_f"], (57 + 59 + 58) / 3)
         self.assertEqual(draw["volume_gal"], 1.55)
 
+    def test_fhr_final_draw_reports_cut_off_and_credit(self):
+        write(self.run / "orchestrator_events.csv", ORCHESTRATOR_COLUMNS, [
+            dict(timestamp_pacific=ts(10), event_id="final", event="draw_release", status="released",
+                 details=json.dumps({"trigger": "fhr_one_hour", "stop_temp_f": 107.5})),
+            dict(timestamp_pacific=ts(10), event_id="final", event="water_draw_started", status="started",
+                 details=json.dumps({"draw_type": "fhr final", "stop_temp_f": 107.5})),
+            dict(timestamp_pacific=ts(11), event_id="final", event="water_draw_completed", status="ok", details="{}"),
+        ])
+        for credit in (True, False):
+            with self.subTest(credit=credit):
+                (self.run / "final.log").write_text(
+                    "WATER_DRAW_STOPPED " + json.dumps({"stop_temp_f": 107.5, "exceeded_cutoff_in_min_run": credit}) + "\n")
+                draw = load_run(self.run).statistics()["draws"][0]
+                self.assertEqual(draw["draw_type"], "fhr final")
+                self.assertEqual(draw["cut_off_f"], 107.5)
+                self.assertIs(draw["final_credit"], credit)
+                self.assertEqual(draw["release"]["trigger"], "fhr_one_hour")
+
     def test_empty_directory_is_not_an_error(self):
         stats = load_run(self.run).statistics()
         self.assertIsNone(stats["elapsed_seconds"])

@@ -56,6 +56,7 @@ except ImportError:
     from software.scheduling.xlsx_schedule_importer import import_xlsx_schedule
 
 from software.runtime.draw_recovery import DrawRecovery, STATE_FRESHNESS_SECONDS
+from software.runtime.draw_stop_record import draw_cut_off_temperature_f, read_draw_stop_record
 from software.runtime.first_cut_out_release import (
     POWER_FRESHNESS_SECONDS,
     FirstCutOutRelease,
@@ -1031,32 +1032,6 @@ def _launch_water_draw(
         cwd=CONFORMANCE_REPOSITORY,
         event_id=event.event_id,
     )
-
-
-def read_draw_stop_record(run_directory: Path, event_id: str) -> dict[str, Any] | None:
-    """Return the WATER_DRAW_STOPPED record a draw wrote to its log, if any."""
-    log_path = run_directory / f"{event_id}.log"
-    try:
-        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return None
-    for line in reversed(lines):
-        if line.startswith("WATER_DRAW_STOPPED "):
-            try:
-                record = json.loads(line.split(" ", 1)[1])
-            except ValueError:
-                return None
-            return record if isinstance(record, dict) else None
-    return None
-
-
-def draw_cut_off_temperature_f(run_directory: Path, event_id: str) -> float | None:
-    """Return the cut-off temperature (T*min) a peak-rule draw used, if known."""
-    record = read_draw_stop_record(run_directory, event_id)
-    value = None if record is None else record.get("stop_temp_f")
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
-        return None
-    return float(value)
 
 
 def prepare_master_schedule(

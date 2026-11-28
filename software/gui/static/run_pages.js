@@ -277,6 +277,9 @@ function releaseText(draw) {
   const release = draw.release;
   if (!release || !release.trigger) return "—";
   const text = label(release.trigger);
+  if (release.trigger === "fhr_one_hour") {
+    return draw.cut_off_f == null ? text : `${text}; stop at ${fmtNum(draw.cut_off_f, 1, "°F")}`;
+  }
   if (release.trigger !== "element_cut_out") return text;
   const peak = draw.early_outlet_peak_f;
   if (peak == null) return `${text}; outlet not yet measured`;
@@ -328,7 +331,9 @@ function renderDraws(tbody, draws) {
     el("td", {text: label(draw.draw_type) || "—"}),
     el("td", {text: fmtTime(draw.start, true)}),
     el("td", {text: fmtDuration(draw.duration_seconds)}),
-    el("td", {text: fmtNum(draw.volume_gal, 2, "gal")}),
+    // DOE FHR final draw with no outlet reading above the cut-off in 30 s: V* = 0.
+    el("td", {text: draw.final_credit === false
+      ? `0 (no credit; drew ${fmtNum(draw.volume_gal, 2, "gal")})` : fmtNum(draw.volume_gal, 2, "gal")}),
     el("td", {text: fmtNum(draw.t_max_f, 1, "°F")}),
     el("td", {text: fmtNum(draw.t_min_f, 1, "°F")}),
     el("td", {text: fmtNum(draw.t_del_f, 1, "°F")}),

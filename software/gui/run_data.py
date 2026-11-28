@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 from software.cta.cta_operational_states import operational_state_name
 from software.reporting.fhr_release_check import early_outlet_peak_f
+from software.runtime.draw_stop_record import read_draw_stop_record
 from software.runtime.first_cut_out_release import ELEMENT_ON_WATTS
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
@@ -171,7 +172,8 @@ class RunData:
             if kind == "water_draw_started":
                 draw.update(start=t, draw_type=details.get("draw_type") or draw["draw_type"],
                             temp_drop_f=details.get("temp_drop_f"),
-                            target_volume_gal=details.get("target_volume_gal"))
+                            target_volume_gal=details.get("target_volume_gal"),
+                            cut_off_f=details.get("stop_temp_f"))
             elif kind == "water_draw_completed":
                 draw.update(end=t, result=(row.get("status") or "").strip())
             elif kind == "draw_release":
@@ -188,6 +190,7 @@ class RunData:
             "event_id": event_id, "draw_type": None, "start": None, "end": None, "result": None,
             "volume_gal": None, "peak_hot_f": None, "last_hot_f": None, "last_flow_gpm": None,
             "stop_reason": None, "release": None, "temp_drop_f": None, "target_volume_gal": None,
+            "cut_off_f": None,
             "first_sample": None, "last_sample": None,
             # DOE per-draw values, from samples at or after 15 s into the draw.
             "t_max_f": None, "t_min_f": None, "_hot_sum": 0.0, "_hot_count": 0,
@@ -350,6 +353,12 @@ class RunData:
         summary["t_min_f"] = draw["t_min_f"]
         summary["t_del_f"] = draw["_hot_sum"] / draw["_hot_count"] if draw["_hot_count"] else None
         summary["inlet_avg_f"] = draw["_inlet_sum"] / draw["_inlet_count"] if draw["_inlet_count"] else None
+        if draw["draw_type"] == "fhr final":
+            # DOE FHR final draw: stops at the previous draw's cut-off; no credit
+            # unless the outlet exceeded it within the first 30 s.
+            summary["cut_off_f"] = draw["cut_off_f"]
+            record = read_draw_stop_record(self.directory, draw["event_id"]) if draw["end"] is not None else None
+            summary["final_credit"] = None if record is None else record.get("exceeded_cutoff_in_min_run")
         release = draw.get("release")
         if release and release.get("trigger") == "element_cut_out":
             summary["early_outlet_peak_f"] = early_outlet_peak_f(self.directory / f"{draw['event_id']}.csv")
