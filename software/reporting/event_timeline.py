@@ -13,6 +13,7 @@ from pathlib import Path
 
 from matplotlib.figure import Figure
 
+from software.reporting.fhr_release_check import release_observation
 from software.station.equipment_metadata import equipment_title_line
 from software.plots.run_plot import _read_csv, _timestamp, load_run_plot_data
 from software.plots.state_verification_plot import load_verification_data
@@ -179,6 +180,11 @@ def _water_draw_start_observation(details: dict[str, object]) -> str:
             return f"Cut-in; max {float(maximum):g} min"
         except (TypeError, ValueError):
             return "Cut-in draw"
+    if details.get("draw_type") == "fhr temp drop":
+        try:
+            return f"FHR temperature drop target {float(details.get('temp_drop_f')):g} °F"
+        except (TypeError, ValueError):
+            return "FHR Temp Drop draw"
     target = details.get("target_volume_gal")
     if target is not None:
         try:
@@ -323,7 +329,7 @@ def build_event_timeline(run_directory: Path | str) -> tuple[TimelineEvent, ...]
     if orchestrator_path.is_file():
         for row in _read_csv(orchestrator_path):
             kind = row.get("event", "").strip().lower()
-            if kind not in {"water_draw_started", "water_draw_completed"}:
+            if kind not in {"water_draw_started", "water_draw_completed", "draw_release"}:
                 continue
             try:
                 timestamp = _timestamp(row["timestamp_pacific"])
@@ -334,7 +340,10 @@ def build_event_timeline(run_directory: Path | str) -> tuple[TimelineEvent, ...]
             if phase is None or timestamp >= run_end:
                 continue
             event_id = row.get("event_id", "").strip() or "Water draw"
-            if kind == "water_draw_started":
+            if kind == "draw_release":
+                observation = release_observation(details, directory / f"{event_id}.csv")
+                milestone = f"{event_id} released"
+            elif kind == "water_draw_started":
                 observation = _water_draw_start_observation(details)
                 milestone = f"{event_id} started"
             else:

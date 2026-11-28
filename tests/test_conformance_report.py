@@ -94,6 +94,28 @@ class ConformanceReportTests(unittest.TestCase):
         timestamps = [row["timestamp_pacific"] for row in timeline]
         self.assertEqual(timestamps, sorted(timestamps))
 
+    def test_timeline_includes_fhr_draw_release_trigger(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            self.create_run(directory)
+            write_csv(
+                directory / "orchestrator_events.csv",
+                ["timestamp_pacific", "event_id", "event", "status", "details"],
+                [
+                    ["2026-08-03T10:00:09-07:00", "water_draw_1", "water_draw_started", "started", "{}"],
+                    ["2026-08-03T10:01:30-07:00", "water_draw_2", "element_on", "observed", "{}"],
+                    ["2026-08-03T10:02:00-07:00", "water_draw_2", "draw_release", "released",
+                     '{"trigger":"element_cut_out","temperature_condition":"assumed_not_measured"}'],
+                ],
+            )
+            timeline = build_timeline(directory)
+
+        releases = [row for row in timeline if row["event"] == "draw_release"]
+        self.assertEqual(len(releases), 1)
+        self.assertEqual(releases[0]["command"], "water_draw_2")
+        self.assertEqual(releases[0]["result"], "released (element_cut_out)")
+        self.assertFalse(any(row["event"] == "element_on" for row in timeline))
+
     def test_commodity_is_reduced_to_summary_values(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

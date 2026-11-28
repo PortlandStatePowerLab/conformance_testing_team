@@ -110,6 +110,36 @@ class EventTimelineTests(unittest.TestCase):
             [["2026-08-17T12:02:30-07:00", "2.01"]],
         )
 
+    def test_fhr_temp_drop_start_observation(self):
+        self.assertEqual(
+            _water_draw_start_observation({"draw_type": "fhr temp drop", "temp_drop_f": 15.0}),
+            "FHR temperature drop target 15 °F",
+        )
+
+    def test_fhr_draw_release_row_reports_trigger_and_outlet_check(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "WH-1" / "run"
+            directory.mkdir(parents=True)
+            self.create_run(directory)
+            release = {"trigger": "element_cut_out", "power_before_watts": 5400.0,
+                       "power_after_watts": 380.0, "temperature_condition": "assumed_not_measured"}
+            with (directory / "orchestrator_events.csv").open("a", encoding="utf-8", newline="") as handle:
+                csv.writer(handle).writerow(
+                    ["2026-08-17T12:06:00-07:00", "360", "water_draw_2", "draw_release", "released", json.dumps(release)]
+                )
+            write_csv(
+                directory / "water_draw_2.csv",
+                ["draw_elapsed_seconds", "hot_temp_f"],
+                [["0.0", "95.0"], ["20.0", "123.4"], ["90.0", "112.0"]],
+            )
+            events = build_event_timeline(directory)
+
+        by_name = {event.milestone: event for event in events}
+        self.assertEqual(
+            by_name["water_draw_2 released"].observation,
+            "Element cut-out (5400 W -> 380 W); early outlet peak 123.4 °F (in range 120-130 °F)",
+        )
+
     def test_builds_command_relative_milestones_and_outputs(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary) / "WH-3" / "run"
