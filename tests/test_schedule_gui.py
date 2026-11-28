@@ -218,6 +218,26 @@ class ScheduleGuiTests(unittest.TestCase):
         self.assertGreater(summary["cta_events"], 0)
         self.assertGreater(summary["water_draws"], 0)
 
+    def test_fhr_temp_drop_rows_save_and_reload(self):
+        path = REPOSITORY_ROOT / "software" / "gui" / "gui_schedules" / "FHR-Normal.csv"
+        rows = load_schedule_rows(path)
+        first_draw = next(row for row in rows if row["event_type"] == "water_draw")
+        first_draw["draw_type"] = "FHR Temp Drop"
+        end_index = next(index for index, row in enumerate(rows) if row["action"] == "end")
+        for number in (2, 3):
+            rows.insert(end_index, {**first_draw, "event_id": f"water_draw_{number}", "time_after_start": "TBD"})
+            end_index += 1
+
+        with tempfile.TemporaryDirectory() as directory:
+            destination, summary = save_schedule(Path(directory), "fhr_gui_test", rows)
+            draws = [event for event in load_schedule(destination) if event.event_type == "water_draw"]
+            saved_types = [row["draw_type"] for row in load_schedule_rows(destination) if row["draw_type"]]
+
+        self.assertEqual(saved_types, ["FHR Temp Drop"] * 3)
+        self.assertEqual([draw.draw_type for draw in draws], ["fhr temp drop"] * 3)
+        self.assertEqual([draw.dependent_end for draw in draws], [False, True, True])
+        self.assertTrue(summary["dependent_end"])
+
     def test_save_is_canonical_and_loadable_by_existing_parser(self):
         with tempfile.TemporaryDirectory() as directory:
             destination, summary = save_schedule(

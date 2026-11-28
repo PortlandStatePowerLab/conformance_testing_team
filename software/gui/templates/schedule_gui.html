@@ -335,8 +335,8 @@ function addWater(source = {}) {
   const time = cell(row, inputControl(source.time_after_start || "00:00:00", {placeholder:"HH:MM:SS or TBD", pattern:"(?:[0-9]+:[0-5][0-9]:[0-5][0-9]|[Tt][Bb][Dd])"}), "time_after_start");
   cell(row, selectControl(phases, phases.includes(source.phase) ? source.phase : "event"), "phase");
   const normalizedDrawType = (source.draw_type || "volume").toLowerCase();
-  const selectedDrawType = normalizedDrawType === "cut-in" ? "Cut-in" : normalizedDrawType === "temp drop" ? "Temp Drop" : "Volume";
-  const drawType = cell(row, selectControl(["Volume", "Cut-in", "Temp Drop"], selectedDrawType), "draw_type");
+  const selectedDrawType = normalizedDrawType === "cut-in" ? "Cut-in" : normalizedDrawType === "temp drop" ? "Temp Drop" : normalizedDrawType === "fhr temp drop" ? "FHR Temp Drop" : "Volume";
+  const drawType = cell(row, selectControl(["Volume", "Cut-in", "Temp Drop", "FHR Temp Drop"], selectedDrawType), "draw_type");
   cell(row, inputControl(source.target_volume_gal || "", {type:"number", min:"0.000001", step:"any"}), "target_volume_gal");
   cell(row, inputControl(source.expected_flow_gpm || "", {type:"number", min:"0.000001", step:"any"}), "expected_flow_gpm");
   const estimate = document.createElement("span"); cell(row, estimate, "estimate");
@@ -424,13 +424,18 @@ function updateView() {
   }
   let precedingDrawType = null;
   for (const row of waterBody.rows) {
-    const isTempDrop = rowValue(row, "draw_type") === "Temp Drop";
+    // FHR Temp Drop shares every Temp Drop field; only its TBD release rule differs.
+    const isFhrTempDrop = rowValue(row, "draw_type") === "FHR Temp Drop";
+    const isTempDrop = rowValue(row, "draw_type") === "Temp Drop" || isFhrTempDrop;
     const isCutIn = rowValue(row, "draw_type") === "Cut-in";
     const isVolume = !isTempDrop && !isCutIn;
     const startControl = row.querySelector('[data-field="time_after_start"] input');
-    const requiresTbd = isCutIn || precedingDrawType === "Cut-in" || precedingDrawType === "Temp Drop" || (isTempDrop && precedingDrawType !== null);
+    const precedingIsTempDrop = precedingDrawType === "Temp Drop" || precedingDrawType === "FHR Temp Drop";
+    const requiresTbd = isCutIn || precedingDrawType === "Cut-in" || precedingIsTempDrop || (isTempDrop && precedingDrawType !== null);
     startControl.readOnly = requiresTbd;
-    startControl.title = requiresTbd ? "Starts after the preceding draw's heating recovery" : "Time from test start";
+    startControl.title = !requiresTbd ? "Time from test start"
+      : isFhrTempDrop ? "Starts at the first heater cut-out (element or compressor) after the preceding draw"
+      : "Starts after the preceding draw's heating recovery";
     if (requiresTbd) startControl.value = "TBD";
     if (rowValue(row, "enabled") === "TRUE") precedingDrawType = rowValue(row, "draw_type");
     for (const field of ["target_volume_gal", "estimate"]) {
@@ -465,6 +470,7 @@ function updateView() {
     let details = row.phase || "";
     if (row.action === "water_draw") {
       if (row.draw_type === "Temp Drop") details = `${row.temp_drop_f || "?"}°F drop; max ${row.max_draw_minutes || "?"} min`;
+      else if (row.draw_type === "FHR Temp Drop") details = `${String(row.time_after_start).toUpperCase() === "TBD" ? "starts at first heater cut-out; " : ""}${row.temp_drop_f || "?"}°F drop; max ${row.max_draw_minutes || "?"} min`;
       else if (row.draw_type === "Cut-in") details = `cut-in; valve-open max ${row.max_draw_minutes || "?"} min; 12 h recovery watchdog`;
       else details = `${row.target_volume_gal || "?"} gal at ${row.expected_flow_gpm || "?"} GPM`;
     }
