@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live Test</title>
+  <link rel="stylesheet" href="/static/uplot-1.6.32.min.css">
+  <link rel="stylesheet" href="/static/run_pages.css">
+</head>
+<body>
+<main>
+  <nav class="pages" id="nav">
+    <a href="/">Schedule</a>
+    <a href="/live" data-page="live" class="current">Live</a>
+    <a href="/data">Data</a>
+  </nav>
+
+  <section id="no-run" class="card" hidden>
+    <h1>No test is running</h1>
+    <p class="muted">This page shows data only while a test is running. It will update automatically when a test starts.</p>
+    <p id="last-run"></p>
+  </section>
+
+  <section id="live" hidden>
+    <div class="card">
+      <div class="run-header">
+        <div>
+          <h1 id="run-name">Starting test…</h1>
+          <span id="run-state" class="badge"></span>
+          <span id="run-message" class="muted"></span>
+        </div>
+        <div class="muted">
+          <div>Elapsed: <strong id="elapsed">—</strong></div>
+          <div>Updated: <span id="updated">—</span></div>
+        </div>
+      </div>
+    </div>
+    <div id="connection" class="card warnings" hidden>Connection lost — the test continues on the station. Retrying…</div>
+    <div id="warnings" class="card warnings" hidden><ul id="warning-list"></ul></div>
+    <div id="tiles" class="tiles"></div>
+    <div class="card">
+      <div class="chart-toolbar">
+        <h2>Charts</h2>
+        <span class="muted">Drag to zoom; double-click to reset.
+          <button id="reset-zoom" type="button">Reset zoom</button></span>
+      </div>
+      <div id="charts"></div>
+    </div>
+    <div class="card">
+      <h2>Water draws</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Draw</th><th>Type</th><th>Started</th><th>Duration</th><th>Volume</th><th>Peak outlet</th><th>Stop reason</th><th>Release</th></tr></thead>
+          <tbody id="draws"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Events</h2>
+      <ul id="events" class="events"></ul>
+    </div>
+  </section>
+</main>
+
+<script src="/static/uplot-1.6.32.iife.min.js"></script>
+<script src="/static/run_pages.js"></script>
+<script>
+"use strict";
+const POLL_MS = 5000;
+const IDLE_POLL_MS = 15000;
+const TERMINAL = new Set(["completed", "failed", "stopped"]);
+const $ = selector => document.querySelector(selector);
+
+let charts = null;
+let cursor = null;
+let runId = null;
+let events = [];
+let timer = null;
+
+function schedule(ms) {
+  clearTimeout(timer);
+  timer = setTimeout(poll, ms);
+}
+
+function runName(run) {
+  const directory = run && run.result_directory;
+  return directory ? directory.split("/").filter(Boolean).pop() : null;
+}
+
+function showNoRun(run) {
+  $("#live").hidden = true;
+  $("#no-run").hidden = false;
+  const name = runName(run);
+  const last = $("#last-run");
+  last.replaceChildren();
+  if (run && TERMINAL.has(run.state) && name) {
+    last.append(`Last test ${name} finished: ${run.state}. `,
+      el("a", {href: `/data?run=${encodeURIComponent(name)}`, text: "Open it on the Data page"}));
+  }
+  runId = null;
+  cursor = null;
+}
+
+function showRun(run, stats) {
+  $("#no-run").hidden = true;
+  $("#live").hidden = false;
+  $("#run-name").textContent = runName(run) || "Starting test…";
+  $("#run-state").textContent = run.state;
+  $("#run-state").className = `badge ${run.state}`;
+  $("#run-message").textContent = run.message || "";
+  $("#updated").textContent = fmtTime(Date.now() / 1000);
+  if (!stats) return;
+  const now = Date.now() / 1000;
+  $("#elapsed").textContent = fmtDuration(stats.elapsed_seconds);
+  const warnings = [...stats.warnings];
+  if (run.stale) warnings.push("The test status has not been updated for over 90 s");
+  $("#warnings").hidden = warnings.length === 0;
+  $("#warning-list").replaceChildren(...warnings.map(text => el("li", {text})));
+  renderTiles($("#tiles"), stats, {live: true, now});
+  renderDraws($("#draws"), stats.draws);
+  renderEvents($("#events"), events);
+}
+
+async function poll() {
+  let response, body;
+  try {
+    const query = cursor ? `?cursor=${encodeURIComponent(JSON.stringify(cursor))}` : "";
+    response = await fetch(`/api/live${query}`, {cache: "no-store"});
+    body = await response.json();
+    $("#connection").hidden = true;
+  } catch (_) {
+    $("#connection").hidden = $("#live").hidden;
+    schedule(POLL_MS);
+    return;
+  }
+  if (response.status === 409) {
+    showNoRun(body.run);
+    schedule(IDLE_POLL_MS);
+    return;
+  }
+  if (!response.ok) {
+    schedule(POLL_MS);
+    return;
+  }
+  const run = body.run;
+  if (!charts) {
+    // Charts measure their container, so show the section before creating them.
+    $("#no-run").hidden = true;
+    $("#live").hidden = false;
+    charts = new RunCharts($("#charts"));
+  }
+  if (run.run_id !== runId) {
+    // A different test (or the first one seen): start over without a cursor.
+    const restart = runId !== null || cursor !== null;
+    runId = run.run_id;
+    cursor = null;
+    events = [];
+    charts.reset();
+    if (restart) {
+      schedule(0);
+      return;
+    }
+  }
+  if (body.stats) {
+    events.push(...(body.appended.events || []));
+    charts.append(body.appended);
+    cursor = body.cursor;
+  }
+  showRun(run, body.stats);
+  schedule(POLL_MS);
+}
+
+$("#reset-zoom").onclick = () => charts && charts.resetZoom();
+setupNav($("#nav"));
+poll();
+</script>
+</body>
+</html>

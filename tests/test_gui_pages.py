@@ -136,10 +136,26 @@ class LiveEndpointTests(unittest.TestCase):
             _, resent = server.get_json("/api/live?cursor=not-json")
             self.assertEqual(len(resent["appended"]["power_w"]), 2)
 
+    def test_live_page_is_served(self):
+        with GuiServer(run_directory=self.gui_runs) as server:
+            status, content_type, body = server.get("/live")
+        self.assertEqual(status, 200)
+        self.assertTrue(content_type.startswith("text/html"))
+        self.assertIn(b"/static/run_pages.js", body)
+
+    def test_live_status_reports_whether_a_test_is_running(self):
+        with GuiServer(run_directory=self.gui_runs) as server:
+            self.assertFalse(server.get_json("/api/live/status")[1]["active"])
+            self.set_run("running")
+            self.assertTrue(server.get_json("/api/live/status")[1]["active"])
+            self.set_run("completed")
+            self.assertFalse(server.get_json("/api/live/status")[1]["active"])
+
     def test_live_polling_does_not_reset_idle_timer(self):
         self.set_run("running")
         with GuiServer(run_directory=self.gui_runs) as server:
             server.get("/api/live")
+            server.get("/api/live/status")
             self.assertEqual(server.server.last_http_activity, 0.0)
             server.get("/static/uplot-1.6.32.min.css")
             self.assertGreater(server.server.last_http_activity, 0.0)

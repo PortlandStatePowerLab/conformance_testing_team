@@ -160,6 +160,14 @@ class RunDataTests(unittest.TestCase):
         self.assertEqual(stats["warnings"], [])
         self.assertEqual(stats["elapsed_seconds"], epoch(50) - epoch(0))
 
+    def test_water_series_stay_in_time_order_with_ten_or_more_draws(self):
+        for name, minute in (("water_draw_10", 40), ("water_draw_2", 20)):
+            write(self.run / f"{name}.csv", WATER_COLUMNS, [
+                dict(event_id=name, timestamp_pacific=ts(minute), status="drawing", hot_temp_f="120"),
+            ])
+        times = [point[0] for point in load_run(self.run).series["hot_temp_f"]]
+        self.assertEqual(times, sorted(times))
+
     def test_empty_directory_is_not_an_error(self):
         stats = load_run(self.run).statistics()
         self.assertIsNone(stats["elapsed_seconds"])

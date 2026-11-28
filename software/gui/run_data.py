@@ -13,6 +13,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -135,12 +136,19 @@ class RunData:
         # conventional water_draw_*.csv names for draws not yet in the event log.
         paths = {self.directory / f"{event_id}.csv" for event_id in self.draws}
         paths.update(self.directory.glob("water_draw_*.csv"))
-        for path in sorted(paths):
+        # Charts need ascending times: read draws in start order, then natural
+        # name order (water_draw_2 before water_draw_10) for draws not yet started.
+        for path in sorted(paths, key=self._draw_file_order):
             if not path.is_file():
                 continue
             tail = self._draw_tails.setdefault(path.stem, CsvTail(path))
             for row in tail.read_new():
                 self._water((row.get("event_id") or "").strip() or path.stem, row)
+
+    def _draw_file_order(self, path: Path) -> tuple[float, list[Any]]:
+        start = (self.draws.get(path.stem) or {}).get("start")
+        natural = [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", path.stem)]
+        return (start if start is not None else math.inf, natural)
 
     def _orchestrator(self, row: dict[str, str]) -> None:
         kind = (row.get("event") or "").strip()

@@ -73,6 +73,9 @@ SOFTWARE_DIRECTORY = GUI_DIRECTORY.parent
 DEFAULT_SCHEDULE_DIRECTORY = GUI_DIRECTORY / "gui_schedules"
 EDITOR_PATH = GUI_DIRECTORY / "templates" / "schedule_gui.html"
 STATIC_DIRECTORY = GUI_DIRECTORY / "static"
+PAGE_PATHS = {
+    "/live": GUI_DIRECTORY / "templates" / "live.html",
+}
 STATIC_CONTENT_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
 SAFE_SCHEDULE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
 STATION_HOSTNAME = re.compile(r"WH[-_]?station[-_]?(\d+)\Z", re.IGNORECASE)
@@ -748,11 +751,19 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         url = urlsplit(self.path)
+        # Polling from the Live and Data pages deliberately does not keep an idle GUI alive.
         if url.path == "/api/live":
-            # Live polling deliberately does not keep an idle GUI alive.
             self._send_live(url.query)
             return
+        if url.path == "/api/live/status":
+            run = current_run(self.run_directory)
+            active = bool(run and run.get("state") in ACTIVE_RUN_STATES)
+            self._json(HTTPStatus.OK, {"active": active, "run": run})
+            return
         self._record_http_activity()
+        if url.path in PAGE_PATHS:
+            self._send_bytes(HTTPStatus.OK, PAGE_PATHS[url.path].read_bytes(), "text/html; charset=utf-8")
+            return
         if self.path == "/":
             body = self.editor_path.read_bytes()
             self.send_response(HTTPStatus.OK)

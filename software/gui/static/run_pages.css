@@ -1,0 +1,57 @@
+/* Shared styles for the GUI Live and Data pages (matches the schedule editor). */
+:root { font-family: system-ui, sans-serif; color: #172033; background: #f3f5f8; }
+body { margin: 0; padding: 1.5rem; }
+main { max-width: 1500px; margin: auto; }
+h1, h2 { margin-top: 0; }
+h1 { margin-bottom: .25rem; }
+h2 { margin-bottom: .6rem; font-size: 1.1rem; }
+button, input, select { font: inherit; padding: .45rem; box-sizing: border-box; }
+button { cursor: pointer; }
+a { color: #0969da; }
+.muted { color: #596579; }
+.card { background: white; padding: 1rem; border-radius: .65rem; margin: 1rem 0; box-shadow: 0 1px 4px #0002; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: .85rem; }
+th, td { border: 1px solid #d8dde7; padding: .35rem .5rem; vertical-align: top; text-align: left; }
+th { background: #e8edf5; white-space: nowrap; }
+tr.selectable { cursor: pointer; }
+tr.selectable:hover td { background: #f6f8fb; }
+tr.selected td { background: #e3edfb; }
+
+nav.pages { display: flex; gap: 1.25rem; align-items: center; margin: -0.5rem 0 1rem; font-weight: 600; }
+nav.pages a { text-decoration: none; color: #596579; padding: .25rem 0; border-bottom: 2px solid transparent; }
+nav.pages a.current { color: #172033; border-bottom-color: #0969da; }
+nav.pages a.live::before { content: "● "; color: #cf222e; }
+
+.run-header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1rem; align-items: baseline; }
+.badge { display: inline-block; padding: .1rem .55rem; border-radius: 1rem; font-size: .8rem; font-weight: 700; background: #dbe6ef; }
+.badge.running, .badge.launching, .badge.initializing { background: #cfe8cf; }
+.badge.completed { background: #9fd39f; }
+.badge.failed { background: #ee9999; }
+.badge.stopped, .badge.stopping, .badge.interrupted { background: #f8d58a; }
+.warnings { border-left: .4rem solid #d97706; }
+.warnings ul { margin: 0; padding-left: 1.2rem; }
+
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem; margin: 1rem 0; }
+.tile { background: white; border-radius: .65rem; padding: .85rem 1rem; box-shadow: 0 1px 4px #0002; }
+.tile h3 { margin: 0 0 .5rem; font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: #596579; }
+.tile dl { display: grid; grid-template-columns: auto 1fr; gap: .2rem .75rem; margin: 0; font-size: .9rem; }
+.tile dt { color: #596579; }
+.tile dd { margin: 0; font-variant-numeric: tabular-nums; }
+.big { font-size: 1.4rem; font-weight: 700; }
+
+.chart-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.chart { margin-top: .75rem; }
+.chart h3 { margin: 0 0 .25rem; font-size: .9rem; }
+.legend-key { display: inline-flex; align-items: center; gap: .3rem; margin-right: .8rem; font-size: .8rem; }
+.legend-key i { display: inline-block; width: .9rem; height: .6rem; border-radius: .15rem; }
+
+.events { max-height: 22rem; overflow-y: auto; }
+.events li { font-size: .85rem; padding: .15rem 0; }
+.events time { color: #596579; font-variant-numeric: tabular-nums; margin-right: .5rem; }
+
+.out-of-range { color: #b42318; font-weight: 700; }
+.in-range { color: #1a7f37; }
+.file-links { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
+.plots { display: grid; grid-template-columns: repeat(auto-fit, minmax(28rem, 1fr)); gap: 1rem; }
+.plots img { width: 100%; border: 1px solid #d8dde7; border-radius: .4rem; background: white; }
