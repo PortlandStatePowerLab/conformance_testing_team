@@ -12,6 +12,9 @@ appears only as a small step on top of element power.
 
 The DOE requirement that the water above the thermostat be within the
 setpoint range at cut-out is not measured; callers record it as assumed.
+When a heater is known not to meet it (``element_release=False``), element
+cut-out is only logged and the draw waits for compressor cut-out, as DOE
+specifies for that case.
 """
 
 from __future__ import annotations
@@ -54,7 +57,8 @@ class FirstCutOutRelease:
     within the observation window.
     """
 
-    def __init__(self, started: float) -> None:
+    def __init__(self, started: float, *, element_release: bool = True) -> None:
+        self.element_release = element_release
         self.phase = "waiting_for_heat"
         self.deadline = started + OBSERVATION_SECONDS
         self.heating_deadline: float | None = None
@@ -120,7 +124,7 @@ class FirstCutOutRelease:
                 "power_after_watts": self._low_watts,
             }
             self._events.append(("element_cut_out", details))
-            if self.phase == "heating":
+            if self.phase == "heating" and self.element_release:
                 self._release(TRIGGER_ELEMENT_CUT_OUT, details)
         if self.phase == "released":
             return "next_draw"

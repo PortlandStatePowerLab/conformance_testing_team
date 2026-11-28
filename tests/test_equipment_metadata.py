@@ -5,7 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from software.station.equipment_metadata import (
-    equipment_title_line, load_run_equipment, generate_public_equipment, public_equipment_record,
+    equipment_title_line, fhr_release_on_element_cut_out, load_run_equipment,
+    generate_public_equipment, public_equipment_record,
 )
 
 
@@ -100,6 +101,23 @@ class EquipmentMetadataTests(unittest.TestCase):
         for value in (True, float("nan"), "125"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 public_equipment_record(dict(record, temperature_setpoint_f=value))
+
+    def test_fhr_element_release_setting_is_optional_and_public(self):
+        record = {"equipment_id": "wh_1", "display_name": "HPWH-C",
+                  "date_added": "2026-08-20", "capacity_gallons": 65,
+                  "temperature_setpoint_f": 125}
+        self.assertNotIn("fhr_release_on_element_cut_out", public_equipment_record(record))
+        self.assertTrue(fhr_release_on_element_cut_out(record))
+        self.assertTrue(fhr_release_on_element_cut_out(None))
+        disabled = dict(record, fhr_release_on_element_cut_out=False)
+        self.assertIs(public_equipment_record(disabled)["fhr_release_on_element_cut_out"], False)
+        self.assertFalse(fhr_release_on_element_cut_out(disabled))
+        for value in ("false", 0, None):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    public_equipment_record(dict(record, fhr_release_on_element_cut_out=value))
+                with self.assertRaises(ValueError):
+                    fhr_release_on_element_cut_out(dict(record, fhr_release_on_element_cut_out=value))
 
     def test_operational_defaults_use_private_records_and_plots_use_public(self):
         from software import conformance_test_runner as runner
