@@ -157,8 +157,9 @@ out. The stations cannot measure that temperature before a draw, so:
 DOE first-hour rating counts only the draws that fit in one hour from the
 start of the first draw. Add an `FHR Final` draw (start `TBD`, Max time only)
 after the FHR Temp Drop draws and before a `TBD` Test End to end the test that
-way; `software/gui/gui_schedules/FHR-DOE-1hr.csv` is a ready example
-(Run Normal, Cut-in, FHR Temp Drop draws, FHR Final). FHR Final must follow an
+way; `software/gui/gui_schedules/FHR-DOE-1hr.csv` is a ready example for
+HPWH-C (Run Normal, Cut-in, one FHR Temp Drop, FHR Final). Heaters that recover
+faster need more FHR Temp Drop rows; any not started within the hour are skipped. FHR Final must follow an
 FHR Temp Drop and be the last draw. Schedules without it are unchanged.
 
 The hour is timed from the launch of the first FHR Temp Drop draw (logged as
