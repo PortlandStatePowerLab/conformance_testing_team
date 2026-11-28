@@ -28,6 +28,8 @@ try:
     from .scheduling.schedule_compiler import compile_cta_schedule
     from .scheduling.schedule_parser import (
         CUT_IN_RECOVERY_TIMEOUT_SECONDS,
+        FHR_FINAL,
+        FHR_ONE_HOUR_SECONDS,
         FHR_TEMP_DROP,
         TEMP_DROP_TYPES,
         ScheduleEvent,
@@ -43,6 +45,8 @@ except ImportError:
     from software.scheduling.schedule_compiler import compile_cta_schedule
     from software.scheduling.schedule_parser import (
         CUT_IN_RECOVERY_TIMEOUT_SECONDS,
+        FHR_FINAL,
+        FHR_ONE_HOUR_SECONDS,
         FHR_TEMP_DROP,
         TEMP_DROP_TYPES,
         ScheduleEvent,
@@ -965,6 +969,7 @@ def _launch_water_draw(
     sensor_configuration: Path | None,
     station_calibration: Path | None = None,
     equipment_configuration: Path | None = None,
+    stop_temp_f: float | None = None,
 ) -> ManagedProcess:
     output_csv = run_directory / f"{event.event_id}.csv"
     command = [
@@ -976,7 +981,7 @@ def _launch_water_draw(
         "--draw-type",
         (
             "temp_drop"
-            if getattr(event, "draw_type", "volume") in TEMP_DROP_TYPES
+            if getattr(event, "draw_type", "volume") in TEMP_DROP_TYPES | {FHR_FINAL}
             else "cut_in" if getattr(event, "draw_type", "volume") == "cut-in"
             else "volume"
         ),
@@ -985,7 +990,16 @@ def _launch_water_draw(
         "--sample-interval-seconds",
         "0.5",
     ]
-    if getattr(event, "draw_type", "volume") in TEMP_DROP_TYPES:
+    if getattr(event, "draw_type", "volume") == FHR_FINAL:
+        # DOE FHR final draw: at least 30 s, then stop at the previous draw's cut-off.
+        if stop_temp_f is None or not math.isfinite(stop_temp_f):
+            raise RuntimeError("FHR Final draw requires the previous draw's cut-off temperature")
+        command.extend([
+            "--stop-rule", "cutoff",
+            "--stop-temp-f", str(stop_temp_f),
+            "--max-run-minutes", str(event.max_draw_minutes),
+        ])
+    elif getattr(event, "draw_type", "volume") in TEMP_DROP_TYPES:
         if equipment_configuration is None:
             raise RuntimeError("Temp Drop draw requires station equipment configuration")
         equipment = json.loads(equipment_configuration.read_text(encoding="utf-8"))
@@ -1017,6 +1031,32 @@ def _launch_water_draw(
         cwd=CONFORMANCE_REPOSITORY,
         event_id=event.event_id,
     )
+
+
+def read_draw_stop_record(run_directory: Path, event_id: str) -> dict[str, Any] | None:
+    """Return the WATER_DRAW_STOPPED record a draw wrote to its log, if any."""
+    log_path = run_directory / f"{event_id}.log"
+    try:
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if line.startswith("WATER_DRAW_STOPPED "):
+            try:
+                record = json.loads(line.split(" ", 1)[1])
+            except ValueError:
+                return None
+            return record if isinstance(record, dict) else None
+    return None
+
+
+def draw_cut_off_temperature_f(run_directory: Path, event_id: str) -> float | None:
+    """Return the cut-off temperature (T*min) a peak-rule draw used, if known."""
+    record = read_draw_stop_record(run_directory, event_id)
+    value = None if record is None else record.get("stop_temp_f")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        return None
+    return float(value)
 
 
 def prepare_master_schedule(
@@ -1229,6 +1269,12 @@ def run_hardware_test(
         # FHR Temp Drop draws are released by the first heater cut-out instead of DrawRecovery.
         fhr_release: FirstCutOutRelease | None = None
         fhr_first_draw_at: float | None = None
+        # DOE FHR one-hour end, used only when the schedule has an FHR Final draw.
+        # The hour is timed from the start of the first FHR Temp Drop draw.
+        fhr_final = next((draw for draw in draws if draw.draw_type == FHR_FINAL), None)
+        fhr_hour_deadline: float | None = None
+        fhr_hour_reached = False
+        fhr_previous_cut_off_f: float | None = None
         power_reader = PowerCsvReader(power_csv)
         latest_power_watts: float | None = None
         latest_power_at: float | None = None
@@ -1546,6 +1592,26 @@ def run_hardware_test(
                         )
                     raise RuntimeError(f"water draw failed with code {return_code}")
                 completed_event = next(draw for draw in draws if draw.event_id == completed_draw_id)
+                if fhr_final is not None and completed_event.draw_type == FHR_TEMP_DROP:
+                    fhr_previous_cut_off_f = draw_cut_off_temperature_f(run_directory, completed_draw_id)
+                    logger.record("fhr_cut_off_recorded", "ok" if fhr_previous_cut_off_f is not None else "missing",
+                                  event_id=completed_draw_id, details={"stop_temp_f": fhr_previous_cut_off_f})
+                if fhr_final is not None and (completed_event.draw_type == FHR_FINAL or fhr_hour_reached):
+                    # DOE FHR: the test ends with the final draw, or with the draw
+                    # that was running at one hour (no final draw is then needed).
+                    for skipped in draws[next_draw_index:]:
+                        logger.record("water_draw_skipped", "skipped", event_id=skipped.event_id,
+                                      details={"reason": "fhr_draw_in_progress_at_one_hour"})
+                    next_draw_index = len(draws)
+                    if completed_event.draw_type == FHR_FINAL:
+                        stop_record = read_draw_stop_record(run_directory, completed_draw_id) or {}
+                        logger.record("fhr_final_draw", "completed", event_id=completed_draw_id,
+                                      details={"stop_reason": stop_record.get("stop_reason"),
+                                               "volume_gal": stop_record.get("volume_gal"),
+                                               "exceeded_cutoff_in_min_run": stop_record.get("exceeded_cutoff_in_min_run")})
+                    logger.record("dependent_test_end", "triggered", details={"reason": "fhr_one_hour_end"})
+                    outcome = "completed"
+                    break
                 following_dependent = (
                     next_draw_index < len(draws) and draws[next_draw_index].dependent_end
                 )
@@ -1572,6 +1638,12 @@ def run_hardware_test(
                                   details={"after_draw": completed_draw_id, "phase": fhr_release.phase,
                                            FHR_ELEMENT_RELEASE_FIELD: fhr_element_release,
                                            **threshold_details()})
+                elif next_draw is not None and next_draw.draw_type == FHR_FINAL:
+                    # Nothing to release: FHR Final waits for the one-hour mark.
+                    _write_gui_stage("running", "Water draw complete; FHR final draw starts at one hour.",
+                                     result_directory=str(run_directory))
+                    logger.record("fhr_final_draw", "waiting", event_id=next_draw.event_id,
+                                  details={"after_draw": completed_draw_id})
                 elif completed_draw_id == dependent_draw_id or (
                     completed_event.draw_type in TEMP_DROP_TYPES | {"volume"} and following_dependent
                 ):
@@ -1623,6 +1695,12 @@ def run_hardware_test(
                         logger.record(name, "observed", event_id=fhr_draw_id, details=details)
                         _write_gui_stage("running", "FHR draw release: " + name.replace("_", " "),
                                          result_directory=str(run_directory))
+                if fhr_action == "end_test" and fhr_final is not None:
+                    # No heating seen: no further FHR Temp Drop, but the final draw still runs at one hour.
+                    logger.record("fhr_release", "no_heating", event_id=fhr_draw_id,
+                                  details={"next": "fhr_final_at_one_hour"})
+                    fhr_release = None
+                    fhr_action = None
                 if fhr_action == "end_test":
                     for skipped in draws[next_draw_index:]:
                         logger.record("water_draw_skipped", "skipped", event_id=skipped.event_id,
@@ -1633,6 +1711,35 @@ def run_hardware_test(
                 if fhr_action == "next_draw":
                     released_draw_ids.add(fhr_draw_id)
                     fhr_release = None
+
+            if fhr_hour_deadline is not None and not fhr_hour_reached and time.monotonic() >= fhr_hour_deadline:
+                fhr_hour_reached = True
+                if active_draw is not None:
+                    # The running draw ends normally and then ends the test.
+                    logger.record("fhr_one_hour", "draw_in_progress", event_id=active_draw.event_id)
+                    _write_gui_stage("running", "FHR one hour reached during a draw; the test ends after it.",
+                                     result_directory=str(run_directory))
+                else:
+                    if fhr_release is not None:
+                        logger.record("fhr_release", "cancelled", event_id=draws[next_draw_index].event_id,
+                                      details={"reason": "fhr_one_hour_reached", "phase": fhr_release.phase})
+                        fhr_release = None
+                    final_index = draws.index(fhr_final)
+                    for skipped in draws[next_draw_index:final_index]:
+                        logger.record("water_draw_skipped", "skipped", event_id=skipped.event_id,
+                                      details={"reason": "fhr_one_hour_reached"})
+                    next_draw_index = final_index
+                    if fhr_previous_cut_off_f is None:
+                        logger.record("water_draw_skipped", "skipped", event_id=fhr_final.event_id,
+                                      details={"reason": "previous_cut_off_unknown"})
+                        logger.record("dependent_test_end", "triggered", details={"reason": "fhr_one_hour_end"})
+                        outcome = "completed"
+                        break
+                    released_draw_ids.add(fhr_final.event_id)
+                    logger.record("fhr_one_hour", "final_draw", event_id=fhr_final.event_id,
+                                  details={"stop_temp_f": fhr_previous_cut_off_f})
+                    logger.record("draw_release", "released", event_id=fhr_final.event_id,
+                                  details={"trigger": "fhr_one_hour", "stop_temp_f": fhr_previous_cut_off_f})
 
             if not test_end.dependent_end and elapsed >= test_end.offset_seconds:
                 if active_draw is not None:
@@ -1673,6 +1780,7 @@ def run_hardware_test(
                     sensor_configuration=archived_sensor_configuration,
                     station_calibration=archived_station_calibration,
                     equipment_configuration=equipment_configuration,
+                    **({"stop_temp_f": fhr_previous_cut_off_f} if event.draw_type == FHR_FINAL else {}),
                 )
                 logger.record(
                     "water_draw_started",
@@ -1683,8 +1791,16 @@ def run_hardware_test(
                         "draw_type": event.draw_type,
                         "target_volume_gal": event.target_volume_gal,
                         "temp_drop_f": event.temp_drop_f,
+                        **({"stop_temp_f": fhr_previous_cut_off_f} if event.draw_type == FHR_FINAL else {}),
                     },
                 )
+                if fhr_final is not None and fhr_hour_deadline is None and event.draw_type == FHR_TEMP_DROP:
+                    fhr_hour_deadline = time.monotonic() + FHR_ONE_HOUR_SECONDS
+                    logger.record(
+                        "fhr_one_hour", "clock_started", event_id=event.event_id,
+                        details={"one_hour_at_pacific": pacific_timestamp(
+                            utc_now() + timedelta(seconds=FHR_ONE_HOUR_SECONDS))},
+                    )
 
             time.sleep(0.2)
 

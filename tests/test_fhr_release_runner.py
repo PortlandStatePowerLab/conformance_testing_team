@@ -20,11 +20,15 @@ COMPRESSOR_OFF_AT = 9000
 
 
 class FhrReleaseRunnerTests(unittest.TestCase):
-    def simulate(self, power_at, state_at=None, cut_in_first=False, equipment_extra=None):
+    def simulate(self, power_at, state_at=None, cut_in_first=False, equipment_extra=None,
+                 final=False, draw_seconds=None, cut_offs=None):
         """Run a schedule with 1 s virtual ticks.
 
         Default: FHR (fixed) -> FHR (TBD) -> TBD end. With ``cut_in_first``:
         Run Normal -> Cut-in -> FHR (TBD) -> FHR (TBD) -> TBD end (DOE preconditioning).
+        ``final`` adds an FHR Final draw before the end. ``draw_seconds`` maps
+        event ids to how long each draw runs (default: ends at once);
+        ``cut_offs`` maps event ids to the stop_temp_f each draw logs.
         """
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
             root = Path(directory)
@@ -46,6 +50,11 @@ class FhrReleaseRunnerTests(unittest.TestCase):
                                 offset_seconds=50000, source_row=4)
                 fhr_2 = replace(fhr_1, event_id="fhr_2", source_row=5)
                 events = [run_normal, cut_in, fhr_1, fhr_2, replace(end, source_row=6)]
+            if final:
+                fhr_final = replace(original[-2], event_id="final", draw_type="fhr final", dependent_end=True,
+                                    temp_drop_f=None, max_draw_minutes=10.0, offset_seconds=60000,
+                                    source_row=events[-1].source_row)
+                events = events[:-1] + [fhr_final, replace(events[-1], source_row=fhr_final.source_row + 1)]
             args = runner.build_parser().parse_args([])
             args.master_schedule = source
             args.cta_binary = source
@@ -55,6 +64,7 @@ class FhrReleaseRunnerTests(unittest.TestCase):
             args.no_publish_results = True
             clock = [0.0]
             launched = []
+            stop_temps = {}
 
             def sleep(seconds):
                 clock[0] += 1 if seconds == 0.2 else seconds
@@ -76,9 +86,14 @@ class FhrReleaseRunnerTests(unittest.TestCase):
 
             def launch(event, *unused, **kwargs):
                 launched.append((event.event_id, clock[0]))
+                if "stop_temp_f" in kwargs:
+                    stop_temps[event.event_id] = kwargs["stop_temp_f"]
+                (root / f"{event.event_id}.log").write_text("WATER_DRAW_READY {}\nWATER_DRAW_STOPPED " + json.dumps(
+                    {"stop_temp_f": (cut_offs or {}).get(event.event_id), "volume_gal": 40.0}) + "\n")
                 managed = Mock(event_id=event.event_id)
+                ends_at = clock[0] + (draw_seconds or {}).get(event.event_id, 0)
                 # A Cut-in draw keeps running until the runner stops it at cut-in.
-                managed.process.poll.return_value = None if event.draw_type == "cut-in" else 0
+                managed.process.poll.side_effect = lambda: None if event.draw_type == "cut-in" or clock[0] < ends_at else 0
                 managed.process.returncode = 0
                 return managed
 
@@ -111,6 +126,7 @@ class FhrReleaseRunnerTests(unittest.TestCase):
             mock("generate_final_outputs")
             logger = mock("RunEventLogger").return_value
             runner.run_hardware_test(args, events, canonical_schedule=source)
+            self.stop_temps = stop_temps
             return launched, logger.record.call_args_list
 
     @staticmethod
@@ -181,6 +197,81 @@ class FhrReleaseRunnerTests(unittest.TestCase):
         self.assertEqual(details[0]["temperature_condition"], "not_applicable")
         self.assertIs(details[0]["fhr_release_on_element_cut_out"], False)
         self.assertTrue(any(call.args[:2] == ("element_cut_out", "observed") for call in calls))
+
+
+    @staticmethod
+    def skipped(calls):
+        return {call.kwargs["event_id"]: call.kwargs["details"]["reason"]
+                for call in calls if call.args[:2] == ("water_draw_skipped", "skipped")}
+
+    @staticmethod
+    def compressor_only(t):
+        return COMPRESSOR_WATTS if 100 <= t < COMPRESSOR_OFF_AT else 0.0
+
+    def test_final_draw_starts_one_hour_after_first_draw_with_previous_cut_off(self):
+        # Compressor cut-out (9000 s) comes after the hour, so fhr 'second' never starts.
+        launched, calls = self.simulate(self.compressor_only, final=True,
+                                        draw_seconds={"water_draw_1": 900, "final": 60},
+                                        cut_offs={"water_draw_1": 107.5})
+        self.assertEqual([item[0] for item in launched], ["water_draw_1", "final"])
+        self.assertGreaterEqual(launched[1][1], launched[0][1] + 3600)
+        self.assertLess(launched[1][1], launched[0][1] + 3600 + 5)
+        self.assertEqual(self.stop_temps, {"final": 107.5})
+        self.assertEqual(self.skipped(calls), {"second": "fhr_one_hour_reached"})
+        self.assertTrue(any(call.args[:2] == ("fhr_release", "cancelled") for call in calls))
+        # The test ends as soon as the final draw ends (no recovery wait).
+        end = next(call for call in calls if call.args[:2] == ("dependent_test_end", "triggered"))
+        self.assertEqual(end.kwargs["details"]["reason"], "fhr_one_hour_end")
+        self.assertTrue(any(call.args[:2] == ("run_finished", "completed") for call in calls))
+        self.assertFalse(any(call.args[0] == "draw_recovery" for call in calls))
+
+    def test_draw_running_at_one_hour_is_the_last_draw(self):
+        def power_at(t):
+            if 1000 <= t < 1300:
+                return ELEMENT_WATTS
+            return self.compressor_only(t)
+
+        # 'second' starts at element cut-out (~1305 s) and is still running at 3600 s.
+        launched, calls = self.simulate(power_at, final=True,
+                                        draw_seconds={"water_draw_1": 900, "second": 2400},
+                                        cut_offs={"water_draw_1": 107.5, "second": 105.0})
+        self.assertEqual([item[0] for item in launched], ["water_draw_1", "second"])
+        self.assertTrue(any(call.args[:2] == ("fhr_one_hour", "draw_in_progress") for call in calls))
+        self.assertEqual(self.skipped(calls), {"final": "fhr_draw_in_progress_at_one_hour"})
+        self.assertTrue(any(call.args[:2] == ("run_finished", "completed") for call in calls))
+
+    def test_final_draw_waits_for_one_hour_after_last_fhr_temp_drop(self):
+        # Cut-in -> fhr_1 -> fhr_2 -> final; both FHR draws finish before the hour.
+        def state_at(t):
+            if t < 200 or 1000 <= t < 1400:
+                return 0
+            return 1 if t < 1800 else 0
+
+        def power_at(t):
+            return COMPRESSOR_WATTS if (200 <= t < 1000 or 1400 <= t < 1800) else 0.0
+
+        launched, calls = self.simulate(power_at, state_at=state_at, cut_in_first=True, final=True,
+                                        draw_seconds={"fhr_1": 300, "fhr_2": 300},
+                                        cut_offs={"fhr_1": 108.0, "fhr_2": 104.0})
+        self.assertEqual([item[0] for item in launched], ["precondition", "fhr_1", "fhr_2", "final"])
+        self.assertGreaterEqual(launched[3][1], launched[1][1] + 3600)
+        self.assertLess(launched[3][1], launched[1][1] + 3600 + 5)
+        self.assertEqual(self.stop_temps, {"final": 104.0})
+        self.assertTrue(any(call.args[:2] == ("fhr_final_draw", "waiting") for call in calls))
+        self.assertFalse(any(call.args[0] == "draw_recovery" for call in calls))
+
+    def test_final_draw_still_runs_when_heater_never_heats_after_a_draw(self):
+        launched, calls = self.simulate(lambda t: 0.0, state_at=lambda t: 0, final=True,
+                                        draw_seconds={"water_draw_1": 900}, cut_offs={"water_draw_1": 107.5})
+        self.assertEqual([item[0] for item in launched], ["water_draw_1", "final"])
+        self.assertTrue(any(call.args[:2] == ("fhr_release", "no_heating") for call in calls))
+        self.assertGreaterEqual(launched[1][1], 3600)
+
+    def test_final_draw_is_skipped_without_previous_cut_off(self):
+        launched, calls = self.simulate(self.compressor_only, final=True, draw_seconds={"water_draw_1": 900})
+        self.assertEqual([item[0] for item in launched], ["water_draw_1"])
+        self.assertEqual(self.skipped(calls), {"second": "fhr_one_hour_reached", "final": "previous_cut_off_unknown"})
+        self.assertTrue(any(call.args[:2] == ("run_finished", "completed") for call in calls))
 
 
 if __name__ == "__main__":
