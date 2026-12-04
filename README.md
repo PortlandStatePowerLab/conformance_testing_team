@@ -68,6 +68,10 @@ Outside Communication at 0:00, Load Up at 0:15, then Load Up or Shed at 13:00,
 ending at 30:00. Restore sends only Outside Communication at 31:15 and ends at
 41:15. Load Up and Shed durations are requested as 60 minutes.
 
+Water draws have five types: `Volume`, `Cut-in`, and `Temp Drop` (described
+here), and `FHR Temp Drop` and `FHR Final` for DOE first-hour rating tests
+(described under [FHR Temp Drop draws](#fhr-temp-drop-draws)).
+
 Water Draw `Time (min)` is represented by `max_draw_minutes` and appears in
 the browser editor as **Max time (min)**. A `Cut-in` draw uses `TBD` for its
 start and requires only Max time. It waits for the first CTA command's fresh
@@ -75,8 +79,9 @@ cut-out OpState, draws until the
 corresponding cut-in OpState, closes the valve, and waits for the subsequent
 cut-out. Its Max time applies only while the valve is open; after cut-in closes
 the valve, a fixed 12-hour watchdog limits the wait for recovery cut-out. It must
-be the first water draw and followed by a Volume or Temp Drop draw with a
-`TBD` start; that draw is released immediately by the recovery cut-out.
+be the first water draw and followed by a Volume, Temp Drop, or FHR Temp Drop
+draw with a `TBD` start. A Volume or Temp Drop draw is released immediately by
+the recovery cut-out; an FHR Temp Drop draw starts 5 minutes after it.
 The orchestrator consumes the controller's existing 30-second
 `cta_events.csv` OpState records and does not issue additional CTA reads.
 
@@ -87,8 +92,9 @@ the system allows 30 minutes for heating to begin; if it never begins, the test
 ends and remaining draws are logged as skipped. Heating already active at valve
 closure counts. Recovery heating has a 12-hour timeout from its first observation.
 
-Use `TBD` Test End after a final Temp Drop or a final TBD Volume to continue
-recording for 30 minutes after valve closure. If heating is active, or first
+Use `TBD` Test End after a final Temp Drop, FHR Temp Drop, or TBD Volume to
+continue recording for 30 minutes after valve closure. After an `FHR Final`
+draw, a `TBD` Test End ends the test when that draw ends (see below). If heating is active, or first
 starts during that window, wait for idle and then record another 30 minutes.
 Only that first heating phase extends the timer; later cycles do not reset it.
 A fixed Test End still stops the test at the scheduled time.
@@ -111,7 +117,7 @@ resistive element cuts out. It uses the same fields as Temp Drop (Temp Drop
 and Max time), but stops as the DOE procedure requires: when the outlet falls
 to the draw's own maximum outlet temperature (T*max,i, taken from 15 seconds
 after the valve opens) minus the Temp Drop value, held for 20 consecutive
-samples. Regular Temp Drop draws still stop at the station setpoint minus the
+samples. Regular Temp Drop draws stop at the station setpoint minus the
 Temp Drop value. The peak and stop temperature of each FHR draw are recorded in
 its `WATER_DRAW_STOPPED` log line.
 
@@ -160,7 +166,8 @@ after the FHR Temp Drop draws and before a `TBD` Test End to end the test that
 way; `software/gui/gui_schedules/FHR-DOE-1hr.csv` is a ready example for
 HPWH-C (Run Normal, Cut-in, one FHR Temp Drop, FHR Final). Heaters that recover
 faster need more FHR Temp Drop rows; any not started within the hour are skipped. FHR Final must follow an
-FHR Temp Drop and be the last draw. Schedules without it are unchanged.
+FHR Temp Drop and be the last draw. Without an FHR Final draw there is no
+one-hour limit: FHR Temp Drop draws continue until the schedule's Test End.
 
 The hour is timed from the launch of the first FHR Temp Drop draw (logged as
 `fhr_one_hour` `clock_started`, a few seconds before its valve opens). At one
