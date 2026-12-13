@@ -7,7 +7,7 @@ from pathlib import Path
 from software.gui.schedule_gui import save_schedule, load_schedule_rows
 from software.scheduling.schedule_compiler import compile_cta_schedule
 from software.scheduling.schedule_parser import (
-    ScheduleValidationError, generate_cta_events, load_schedule,
+    ScheduleValidationError, controller_outside_comm_mode, generate_cta_events, load_schedule,
 )
 
 
@@ -55,16 +55,18 @@ class ManualOutsideCommunicationTests(unittest.TestCase):
             with self.assertRaisesRegex(ScheduleValidationError, "same on every"):
                 save_schedule(Path(temp), "invalid", mixed)
 
-    def test_legacy_schedule_retains_automatic_prerequisites_and_heartbeats(self):
+    def test_legacy_schedule_delegates_automatic_mode_to_controller(self):
         legacy = rows()[1:]
         for row in legacy:
             row.pop("automatic_outside_communication")
         with tempfile.TemporaryDirectory() as temp:
             schedule, summary = save_schedule(Path(temp), "legacy", legacy)
             self.assertTrue(summary["automatic_outside_communication"])
-            events = generate_cta_events(load_schedule(schedule))
-            self.assertTrue(any(e.event_id.startswith("auto_outside_comm_heartbeat_") for e in events))
-            self.assertTrue(any(e.prerequisite_for == "load_up_1" and e.offset_seconds == 0 for e in events))
+            events = load_schedule(schedule)
+            self.assertEqual(controller_outside_comm_mode(events), "auto")
+            self.assertEqual(controller_outside_comm_mode(events, heartbeat_disabled=True), "manual")
+            self.assertFalse(any(event.command_code == "o" for event in generate_cta_events(events)))
+
 
 
 if __name__ == "__main__":

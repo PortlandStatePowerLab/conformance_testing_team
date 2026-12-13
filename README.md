@@ -44,19 +44,19 @@ blank omits the optional payload byte, while values 0 through 10 include it.
 Zero means off, 1 is least efficient, 9 is most efficient, and 10 requests
 vacation mode (which an SGD is not required to support). Existing XLSX and CSV
 schedules without this optional column retain the original 7-byte request.
-Beginning with the first CTA command prerequisite, the compiler automatically
-refreshes outside communication every 10 minutes for the entire
-test, including run-normal periods. The heartbeat stops at test end. These
-generated refreshes do not repeat or extend user commands; all user-entered CTA
-commands and their 15-second outside-communication prerequisites retain their
-scheduled times.
+In the GUI, **Automatic Outside Communication** is checked by default.
+Automatic mode launches the CTA controller with its four-minute heartbeat.
+Python leaves CTA command times as entered and generates no Outside
+Communication rows or per-command lead-ins.
+Rebuild the CTA controller with support for `--outside-comm` before running
+the orchestrator on the station.
 
-In the GUI, **Automatic Outside Communication** is checked by default. Uncheck
-it to schedule Outside Communication as an ordinary CTA event at any chosen
-time. Manual mode disables every automatic prerequisite and heartbeat, including
-the initial message. State and commodity polling continue normally. Outside
-Communication rows have no duration or advanced arguments. Remove manual rows
-before switching back to automatic mode; rows are never silently deleted.
+Uncheck the option to schedule each Outside Communication command explicitly.
+For a test that needs a 15-second lead-in, enter both the Outside Communication
+row and the CTA command at the desired times. State and commodity polling
+continue normally. Remove manual Outside Communication rows before switching
+back to automatic mode.
+
 The choice is saved in the CSV's optional `automatic_outside_communication`
 column and copied into each run. Existing schedules default to automatic mode.
 Normal shutdown still sends Run Normal and reports outside communication
@@ -112,8 +112,7 @@ and an operational-state band using the standard plot colors; power is omitted.
 Regenerate it for an existing run with
 `python3 -m software.plots.water_draw_temperature /path/to/run`.
 
-The heartbeat is enabled by default. Disable only the recurring refreshes for
-a controlled comparison while retaining every command prerequisite:
+To launch the controller in manual mode from Make, disable its heartbeat:
 
 ```bash
 make run-water HEARTBEAT=false

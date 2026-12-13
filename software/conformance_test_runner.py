@@ -29,6 +29,7 @@ try:
     from .scheduling.schedule_parser import (
         CUT_IN_RECOVERY_TIMEOUT_SECONDS,
         ScheduleEvent,
+        controller_outside_comm_mode,
         load_schedule,
     )
     from .sensors.sensor_configuration_loader import (
@@ -42,6 +43,7 @@ except ImportError:
     from software.scheduling.schedule_parser import (
         CUT_IN_RECOVERY_TIMEOUT_SECONDS,
         ScheduleEvent,
+        controller_outside_comm_mode,
         load_schedule,
     )
     from sensors.sensor_configuration_loader import load_sensor_configuration
@@ -888,8 +890,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--disable-outside-communication-heartbeat",
         action="store_true",
         help=(
-            "disable recurring 10-minute outside-communication "
-            "refreshes; per-command prerequisites remain enabled"
+            "run the CTA controller in manual outside-communication mode"
         ),
     )
     parser.add_argument(
@@ -994,8 +995,8 @@ def run_hardware_test(
         raise RuntimeError("--run-hardware is supported only on the Linux test station")
     if not args.cta_binary.is_file():
         raise FileNotFoundError(f"CTA controller binary not found: {args.cta_binary}")
-    if args.prestart_seconds < 15.0:
-        raise ValueError("prestart-seconds must be at least the 15-second CTA lead")
+    if args.prestart_seconds < 0:
+        raise ValueError("prestart-seconds must be nonnegative")
     if args.sensor_configuration is not None:
         load_sensor_configuration(args.sensor_configuration)
 
@@ -1045,6 +1046,7 @@ def run_hardware_test(
     outcome = "failed"
     failure_error: str | None = None
 
+    outside_comm_mode = controller_outside_comm_mode(events, args.disable_outside_communication_heartbeat)
     try:
         logger.record(
             "run_created",
@@ -1053,10 +1055,8 @@ def run_hardware_test(
                 "run_directory": str(run_directory),
                 "water_output_enabled": args.enable_water_output,
                 "automatic_outside_communication": all(event.automatic_outside_communication for event in events),
-                "outside_communication_heartbeat_enabled": (
-                    all(event.automatic_outside_communication for event in events)
-                    and not args.disable_outside_communication_heartbeat
-                ),
+                "outside_communication_heartbeat_enabled": outside_comm_mode == "auto",
+                "controller_outside_comm_mode": outside_comm_mode,
             },
         )
 
@@ -1088,9 +1088,6 @@ def run_hardware_test(
             test_start=test_start_utc,
             controller_output=args.cta_schedule,
             preview_output=run_directory / "cta_schedule_preview.csv",
-            outside_communication_heartbeat_enabled=(
-                not args.disable_outside_communication_heartbeat
-            ),
         )
         shutil.copy2(args.cta_schedule, run_directory / "cta_schedule_generated.csv")
 
@@ -1123,7 +1120,7 @@ def run_hardware_test(
         )
         controller = start_process(
             "cta_controller",
-            [str(args.cta_binary), "--schedule"],
+            [str(args.cta_binary), "--schedule", f"--outside-comm={outside_comm_mode}"],
             log_path=run_directory / "cta_controller.log",
             cwd=args.cta_controller_dir,
             environment=controller_environment,
@@ -1716,11 +1713,9 @@ def main() -> int:
         print(
             "OUTSIDE_COMMUNICATION_HEARTBEAT "
             + (
-                "manual (no automatic prerequisites or heartbeats)"
-                if not all(event.automatic_outside_communication for event in events)
-                else "disabled (15-second command prerequisites remain enabled)"
-                if args.disable_outside_communication_heartbeat
-                else "enabled (refresh interval 13 minutes 30 seconds)"
+                "auto (CTA controller refreshes every 4 minutes)"
+                if controller_outside_comm_mode(events, args.disable_outside_communication_heartbeat) == "auto"
+                else "manual (explicit schedule rows only)"
             )
         )
         if args.master_schedule.suffix.lower() == ".xlsx":
