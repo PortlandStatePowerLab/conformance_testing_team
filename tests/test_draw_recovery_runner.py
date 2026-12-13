@@ -14,7 +14,7 @@ from software.scheduling.schedule_parser import load_schedule
 
 
 class RecoveryRunnerTests(unittest.TestCase):
-    def simulate(self, heats):
+    def simulate(self, heats, command_result=None):
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
             root = Path(directory)
             source = root / "schedule.csv"
@@ -46,7 +46,12 @@ class RecoveryRunnerTests(unittest.TestCase):
 
             def updates():
                 state = 1 if heats and 180 <= clock[0] < 300 else 0
-                return [runner.CtaLogUpdate("operational_state", "", "", "ok", state)]
+                readings = [runner.CtaLogUpdate("operational_state", "", "", "ok", state)]
+                if command_result and len(launched) == 1 and clock[0] - launched[0][1] == 60:
+                    readings.append(runner.CtaLogUpdate(
+                        "command_completed", original[0].event_id, "load_up", command_result, None
+                    ))
+                return readings
 
             def launch(event, *unused, **kwargs):
                 launched.append((event.event_id, clock[0]))
@@ -78,24 +83,39 @@ class RecoveryRunnerTests(unittest.TestCase):
             mock("_launch_water_draw", side_effect=launch)
             mock("CtaEventReader").return_value.read_new.side_effect = updates
             mock("ProgressReporter")
-            mock("_write_gui_stage")
+            stages = mock("_write_gui_stage")
             mock("stop_process")
             mock("generate_final_outputs")
             logger = mock("RunEventLogger").return_value
             runner.run_hardware_test(args, events, canonical_schedule=source)
-            return launched, clock[0], logger.record.call_args_list
+            return launched, clock[0], logger.record.call_args_list, stages.call_args_list
 
     def test_no_heating_skips_next_volume_and_ends_after_observation(self):
-        launched, finished, calls = self.simulate(False)
+        launched, finished, calls, _ = self.simulate(False)
         self.assertEqual(len(launched), 1)
         self.assertGreaterEqual(finished - launched[0][1], 1800)
         self.assertTrue(any(call.args[:2] == ("water_draw_skipped", "skipped") for call in calls))
 
     def test_recovery_releases_volume_without_rest_then_observes_final_draw(self):
-        launched, finished, calls = self.simulate(True)
+        launched, finished, calls, _ = self.simulate(True)
         self.assertEqual([item[0] for item in launched], ["water_draw_1", "second"])
         self.assertGreaterEqual(launched[1][1], 300)
         self.assertLess(launched[1][1], 360)
         self.assertGreaterEqual(finished - launched[1][1], 1800)
         self.assertTrue(any(call.args[:2] == ("run_finished", "completed") for call in calls))
+
+    def test_draw_status_keeps_cta_result_during_draw_and_recovery(self):
+        for result, label in (
+            ("ok", "Load Up acknowledged"),
+            ("nak", "Load Up rejected (NAK)"),
+            ("timeout", "Load Up timed out"),
+        ):
+            with self.subTest(result=result):
+                _, _, _, stages = self.simulate(False, command_result=result)
+                messages = [
+                    stage.args[1] for stage in stages
+                    if stage.kwargs.get("cta_status") == label
+                ]
+                self.assertIn("Temp Drop water draw started", messages)
+                self.assertIn("Water draw complete; observing heating recovery.", messages)
 

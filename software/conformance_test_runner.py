@@ -624,6 +624,14 @@ class CtaLogUpdate:
     operational_state: int | None
 
 
+CTA_OUTCOME_LABELS = {
+    "ok": "acknowledged",
+    "nak": "rejected (NAK)",
+    "timeout": "timed out",
+    "no_ack_received": "received no acknowledgment",
+}
+
+
 class CtaEventReader:
     """Return newly appended CTA event-log rows without polling the CTA device."""
 
@@ -998,7 +1006,7 @@ def run_hardware_test(
     )
     _write_gui_stage(
         "running",
-        "Hardware test is running.",
+        "Preparing test hardware.",
         result_directory=str(run_directory),
     )
     archived_equipment = _archive_station_equipment(run_directory)
@@ -1150,6 +1158,42 @@ def run_hardware_test(
             default=None,
         )
         test_end = next(event for event in events if event.event_type == "test")
+        cta_labels = {
+            event.event_id: event.action.replace("_", " ").title()
+            for event in events if event.event_type == "cta"
+        }
+        draw_labels = {
+            event.event_id: f"{event.draw_type.title()} water draw" if event.draw_type else "Water draw"
+            for event in draws
+        }
+        scheduled_steps = [
+            {
+                "label": cta_labels.get(event.event_id) or draw_labels.get(event.event_id) or "Test end",
+                "offset_seconds": event.offset_seconds,
+            }
+            for event in sorted(events, key=lambda event: event.offset_seconds)
+            if not event.dependent_end
+        ]
+
+        water_status = ""
+        cta_status = ""
+        running_details: dict[str, Any] = {}
+
+        def publish_running(water_message: str | None = None, **details: Any) -> None:
+            nonlocal water_status
+            if water_message is not None:
+                water_status = water_message
+            running_details.update(details)
+            _write_gui_stage(
+                "running", water_status or ("" if cta_status else "Hardware test is running."),
+                cta_status=cta_status,
+                result_directory=str(run_directory),
+                test_start_at=test_start_utc.isoformat(),
+                scheduled_steps=scheduled_steps,
+                **running_details,
+            )
+
+        publish_running()
         dependent_draw_id = (
             max((event for event in draws if event.source_row < test_end.source_row), key=lambda event: event.source_row).event_id
             if test_end.dependent_end else None
@@ -1212,21 +1256,35 @@ def run_hardware_test(
                     },
                 )
                 if first_cta.event_id in cta_command_results:
-                    if cta_command_results[first_cta.event_id] != "ok":
+                    command_result = cta_command_results[first_cta.event_id]
+                    if command_result != "ok":
+                        outcome_label = CTA_OUTCOME_LABELS.get(command_result, "failed")
                         raise RuntimeError(
-                            f"associated CTA command failed before {cut_in_event.event_id}"
+                            f"{cta_labels[first_cta.event_id]} {outcome_label} before {cut_in_event.event_id}"
                         )
                     cut_in_tracker.cta_completed()
+                    publish_running("Cut-in draw waiting for initial cut-out")
                     logger.record(
                         "cut_in_waiting_for_initial_cut_out",
                         "waiting",
                         event_id=cut_in_event.event_id,
                     )
+                else:
+                    publish_running("Cut-in draw waiting for CTA acknowledgment")
 
             for update in cta_event_reader.read_new():
+                command_label = cta_labels.get(update.event_id)
+                if command_label:
+                    if update.event == "command_sent":
+                        cta_status = f"{command_label} sent"
+                        publish_running()
+                    elif update.event in {"command_completed", "command_exception", "command_rejected"}:
+                        outcome_label = CTA_OUTCOME_LABELS.get(update.result, "failed")
+                        cta_status = f"{command_label} {outcome_label}"
+                        publish_running()
                 if update.event == "command_completed" and update.event_id:
                     cta_command_results[update.event_id] = update.result
-                elif update.event == "command_exception" and update.event_id:
+                elif update.event in {"command_exception", "command_rejected"} and update.event_id:
                     cta_command_results[update.event_id] = "error"
                 if update.event == "operational_state" and update.operational_state is not None:
                     latest_state = update.operational_state
@@ -1237,8 +1295,7 @@ def run_hardware_test(
                         if recovery.phase != previous_phase:
                             logger.record("draw_recovery_phase", recovery.phase,
                                           details={"operational_state": latest_state})
-                            _write_gui_stage("running", "Water draw recovery: " + recovery.phase.replace("_", " "),
-                                             result_directory=str(run_directory))
+                            publish_running("Water draw recovery: " + recovery.phase.replace("_", " "))
                 if update.command == "query_operational_state" and (
                     update.event == "query_exception"
                     or (update.event == "query_completed" and update.result != "ok")
@@ -1252,13 +1309,14 @@ def run_hardware_test(
                 if (
                     cut_in_tracker.phase == "waiting_for_cta"
                     and update.event_id == first_cta.event_id
-                    and update.event in {"command_completed", "command_exception"}
+                    and update.event in {"command_completed", "command_exception", "command_rejected"}
                 ):
                     if update.event != "command_completed" or update.result != "ok":
                         raise RuntimeError(
-                            f"associated CTA command failed before {cut_in_event.event_id}"
+                            f"{cta_status} before {cut_in_event.event_id}"
                         )
                     cut_in_tracker.cta_completed()
+                    publish_running("Cut-in draw waiting for initial cut-out")
                     logger.record(
                         "cut_in_waiting_for_initial_cut_out",
                         "waiting",
@@ -1315,11 +1373,7 @@ def run_hardware_test(
                             "max_draw_minutes": cut_in_event.max_draw_minutes,
                         },
                     )
-                    _write_gui_stage(
-                        "running",
-                        "Cut-in water draw started; waiting for cut-in.",
-                        result_directory=str(run_directory),
-                    )
+                    publish_running("Cut-in water draw started; waiting for cut-in.")
                     # Later rows in this batch predate the valve action.  The
                     # cut-in phase must be satisfied by a fresh observation.
                     break
@@ -1360,12 +1414,10 @@ def run_hardware_test(
                             "recovery_deadline_at": recovery_deadline_at,
                         },
                     )
-                    _write_gui_stage(
-                        "running",
+                    publish_running(
                         "Water draw complete; waiting for cut-out.",
                         cut_in_phase="recovery",
                         recovery_deadline_at=recovery_deadline_at,
-                        result_directory=str(run_directory),
                     )
                     # Do not let a cut-out row already buffered before valve
                     # closure complete the recovery phase.
@@ -1383,12 +1435,10 @@ def run_hardware_test(
                         and draws[next_draw_index].dependent_end
                     ):
                         released_draw_ids.add(draws[next_draw_index].event_id)
-                    _write_gui_stage(
-                        "running",
+                    publish_running(
                         "Cut-in recovery complete; starting the dependent water draw.",
                         cut_in_phase=None,
                         recovery_deadline_at=None,
-                        result_directory=str(run_directory),
                     )
                     cut_in_tracker = None
                     cut_in_event = None
@@ -1468,10 +1518,11 @@ def run_hardware_test(
                     recovery = DrawRecovery(time.monotonic(), final=completed_draw_id == dependent_draw_id)
                     if latest_state_at is not None and time.monotonic() - latest_state_at <= STATE_FRESHNESS_SECONDS:
                         recovery.observe(latest_state, time.monotonic())
-                    _write_gui_stage("running", "Water draw complete; observing heating recovery.",
-                                     result_directory=str(run_directory))
+                    publish_running("Water draw complete; observing heating recovery.")
                     logger.record("draw_recovery", "waiting", event_id=completed_draw_id,
                                   details={"final": recovery.final, "phase": recovery.phase})
+                else:
+                    publish_running("Water draw complete")
 
             if recovery is not None:
                 recovery_action = recovery.action(time.monotonic())
@@ -1538,6 +1589,7 @@ def run_hardware_test(
                         "temp_drop_f": event.temp_drop_f,
                     },
                 )
+                publish_running(f"{draw_labels[event.event_id]} started")
 
             time.sleep(0.2)
 

@@ -121,6 +121,7 @@
     <div class="run-status-layout">
       <div class="run-status-main">
         <strong id="run-heading">No active test.</strong>
+        <div id="run-step" class="muted"></div>
         <div id="run-details" class="muted"></div>
       </div>
       <div class="run-actions">
@@ -235,6 +236,7 @@ const stopDialog = document.querySelector("#stop-dialog");
 const deleteResultsDialog = document.querySelector("#delete-results-dialog");
 const runStatus = document.querySelector("#run-status");
 const runHeading = document.querySelector("#run-heading");
+const runStep = document.querySelector("#run-step");
 const runDetails = document.querySelector("#run-details");
 const refreshRunButton = document.querySelector("#refresh-run");
 let validatedSignature = null;
@@ -696,6 +698,13 @@ function clockText(seconds) {
   return [hours, minutes, secs].map(part => String(part).padStart(2, "0")).join(":");
 }
 
+function stepCountdown(seconds) {
+  if (seconds < 60) return `${Math.ceil(seconds)}s`;
+  const minutes = Math.ceil(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  return hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
+}
+
 function renderRun(run) {
   activeRun = run;
   if (!run) { runStatus.hidden = true; updateWorkflowState(); return; }
@@ -703,22 +712,36 @@ function renderRun(run) {
   runStatus.className = `status ${run.state || ""}`;
   const stateLabel = String(run.state || "unknown").replaceAll("_", " ").toUpperCase();
   runHeading.textContent = `${run.stale ? "STATUS STALE — " : ""}${stateLabel} — ${run.schedule || run.run_id || "test"}`;
+  const now = Date.now();
+  const testStart = Date.parse(run.test_start_at);
+  const elapsed = (now - testStart) / 1000;
+  const nextStep = run.state === "running"
+    ? run.scheduled_steps?.find(step => step.offset_seconds > elapsed)
+    : null;
+  const nextLabels = nextStep
+    ? run.scheduled_steps.filter(step => step.offset_seconds === nextStep.offset_seconds).map(step => step.label)
+    : [];
+  const next = nextStep ? `Next: ${nextLabels.join(" + ")} in ${stepCountdown(nextStep.offset_seconds - elapsed)}` : "";
+  const started = Number.isFinite(testStart) && testStart <= now
+    ? `Started ${new Date(testStart).toLocaleTimeString([], {hour: "numeric", minute: "2-digit", timeZone: "America/Los_Angeles"})}`
+    : "";
   let remaining = run.remaining_seconds;
   if (run.expected_end_at && ["initializing","running"].includes(run.state)) {
-    remaining = Math.max(0, (Date.parse(run.expected_end_at) - Date.now()) / 1000);
+    remaining = Math.max(0, (Date.parse(run.expected_end_at) - now) / 1000);
   }
-  const lifecycle = run.message ? `${run.message} · ` : "";
   const remainingLabel = run.duration_estimated ? "Estimated remaining" : "Remaining";
   const warnings = Array.isArray(run.communication_warnings) && run.communication_warnings.length
     ? ` · Earlier CTA warning${run.communication_warnings.length === 1 ? "" : "s"}: ${run.communication_warnings.join("; ")}`
     : "";
   const recoveryRemaining = run.recovery_deadline_at
-    ? Math.max(0, (Date.parse(run.recovery_deadline_at) - Date.now()) / 1000)
+    ? Math.max(0, (Date.parse(run.recovery_deadline_at) - now) / 1000)
     : null;
   const recovery = run.cut_in_phase === "recovery" && recoveryRemaining !== null
     ? ` · Recovery timeout in ${clockText(recoveryRemaining)}`
     : "";
-  runDetails.textContent = `${lifecycle}${remainingLabel} ${clockText(remaining)}${recovery}${run.error ? ` · ${run.error}` : ""}${warnings}`;
+  runStep.textContent = [run.message, run.state === "running" ? run.cta_status : "", next].filter(Boolean).join(" · ");
+  runStep.hidden = !runStep.textContent;
+  runDetails.textContent = `${[started, `${remainingLabel} ${clockText(remaining)}`].filter(Boolean).join(" · ")}${recovery}${run.error ? ` · ${run.error}` : ""}${warnings}`;
   const terminal = ["completed", "failed", "stopped"].includes(run.state);
   refreshRunButton.textContent = terminal ? "Dismiss test" : "Refresh status";
   stopTestButton.hidden = !["launching", "initializing", "running"].includes(run.state);
