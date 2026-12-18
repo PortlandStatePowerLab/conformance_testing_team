@@ -1638,7 +1638,9 @@ def run_hardware_test(
                     logger.record("cta_return_to_normal", "requested")
                     controller.process.stdin.write("z\n")
                     controller.process.stdin.flush()
-                    controller.process.wait(timeout=args.shutdown_timeout_seconds)
+                    # An accepted final Run Normal triggers two temperature reads
+                    # after 30 seconds. Allow for both serial response timeouts.
+                    controller.process.wait(timeout=args.shutdown_timeout_seconds + 40.0)
                     logger.record(
                         "cta_return_to_normal",
                         "completed",
