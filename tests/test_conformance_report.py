@@ -9,6 +9,7 @@ from software.reporting.conformance_report import (
     REPORT_FILENAME,
     SPREADSHEET_NS,
     build_commodity_summary,
+    build_communication_summary,
     build_timeline,
     generate_conformance_report,
 )
@@ -107,6 +108,88 @@ class ConformanceReportTests(unittest.TestCase):
         self.assertEqual(summary["present_energy_storage_minimum_Wh"], 250.0)
         self.assertEqual(summary["present_energy_storage_maximum_Wh"], 300.0)
         self.assertEqual(summary["advanced_total_energy_storage_Wh"], "")
+
+    def test_health_sheet_keeps_reopen_and_link_recovery_separate(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            self.create_run(directory)
+            path = directory / "cta_events.csv"
+            columns = ["timestamp_pacific", "event", "result", "details", "source", "event_id", "command"]
+            signals = [
+                ["communication_degraded", "port_lost", "link_failures=1"],
+                ["serial_recovery", "disconnected", "attempts=0"],
+                ["command_completed", "send_error", "", "schedule", "load_2", "load_up"],
+                ["communication_lost", "silence_over_15_minutes", "link_failures=4 silence_ms=905000"],
+                ["protocol_reset", "defaults_restored", ""],
+                ["serial_recovery", "reopened", "attempts=12"],
+                ["communication_restored", "link_nak", "link_failures=4 silence_ms=912000 trouble_ms=910500"],
+                ["response_missing", "timeout", "reply_timeouts=1"],
+                ["communication_summary", "response_unresolved", "reply_timeouts=2 response_gap_ms=32000"],
+            ]
+            write_csv(path, columns, [
+                [f"2026-08-03T10:{index:02d}:00-07:00", *signal, *([""] * (6 - len(signal)))]
+                for index, signal in enumerate(signals)
+            ])
+            link, action, application = build_communication_summary(path)
+            self.assertEqual(link["category"], "Prolonged silence")
+            self.assertEqual(link["status"], "Restored")
+            self.assertEqual(link["return_signal"], "link_nak")
+            self.assertEqual(link["protocol_reset"], "defaults_restored")
+            self.assertEqual(link["reopen_attempts"], 12)
+            self.assertEqual(link["silence_s"], 912)
+            self.assertEqual(link["elapsed_s"], 910.5)
+            self.assertEqual(link["failures"], 4)
+            self.assertEqual(action["event_id"], "load_2")
+            self.assertEqual(application["status"], "Unresolved at session end")
+            self.assertEqual(application["elapsed_s"], 32)
+            self.assertIn("communication_restored", [row["event"] for row in build_timeline(directory)])
+            with zipfile.ZipFile(generate_conformance_report(directory)) as archive:
+                self.assertIn(b"Communication Health", archive.read("xl/workbook.xml"))
+                sheet = archive.read("xl/worksheets/sheet5.xml")
+                for token in (b"load_2", b"send_error", b"910.5", b"Unresolved at session end"):
+                    self.assertIn(token, sheet)
+
+    def test_health_handles_truncated_and_restarted_sessions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "cta_events.csv"
+            write_csv(path, ["event", "result", "details"], [
+                ["response_missing", "timeout", "reply_timeouts=1"],
+                ["communication_degraded", "no_ack", ""],
+                ["response_restored", "application_success", "response_gap_ms=4000 reply_timeouts=1"],
+                ["session_reset", "restarting", ""],
+                ["communication_established", "link_ack", ""],
+                ["communication_degraded", "send_error", "link_failures=1"],
+                ["serial_recovery", "reopened", "attempts=1"],
+            ])
+            reply, first, second = build_communication_summary(path)
+            self.assertEqual(reply["elapsed_s"], 4)
+            self.assertEqual(first["status"], "No restoration recorded")
+            self.assertEqual(second["category"], "Serial disconnect")
+            self.assertEqual(second["status"], "No restoration recorded")
+            self.assertNotIn("elapsed_s", second)
+            write_csv(path, ["event", "result"], [["communication_established", "link_ack"]])
+            self.assertEqual(build_communication_summary(path)[0]["status"], "No warnings recorded")
+            write_csv(path, ["event", "result"], [["communication_summary", "no_contact"]])
+            self.assertEqual(build_communication_summary(path)[0]["status"], "No contact observed")
+
+    def test_scheduled_outcomes_during_link_warning(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "cta_events.csv"
+            write_csv(path, ["event", "result", "source", "event_id", "command"], [
+                ["communication_established", "link_ack", "controller", "", ""],
+                ["command_sent", "pending", "schedule", "normal", "shed"],
+                ["command_completed", "ok", "schedule", "normal", "shed"],
+                ["command_sent", "pending", "schedule", "during", "load_up"],
+                ["communication_degraded", "no_ack", "controller", "", ""],
+                ["communication_restored", "link_ack", "controller", "", ""],
+                ["command_completed", "ok", "schedule", "during", "load_up"],
+                ["command_sent", "pending", "schedule", "unfinished", "run_normal"],
+            ])
+            during, warning, unfinished = build_communication_summary(path)
+            self.assertEqual(during["event_id"], "during")
+            self.assertEqual(during["result"], "ok")
+            self.assertEqual(warning["status"], "Restored")
+            self.assertEqual(unfinished["status"], "No outcome recorded")
 
     def test_report_contains_four_named_sheets(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -63,6 +63,17 @@ CTA_LIFECYCLE_EVENTS = {
     "communication_stopped",
     "controller_stopped",
 }
+HEALTH_EVENTS = {
+    "communication_established", "communication_degraded", "communication_lost",
+    "communication_restored", "response_missing", "response_restored",
+    "protocol_reset", "serial_recovery", "rediscovery_started", "rediscovery_completed",
+    "communication_summary", "session_reset",
+}
+HEALTH_COLUMNS = (
+    "category", "status", "first_observed_pacific", "last_observed_pacific",
+    "elapsed_s", "silence_s", "failures", "first_signal", "return_signal",
+    "serial_status", "reopen_attempts", "protocol_reset", "event_id", "command", "result",
+)
 CTA_COMMAND_EVENTS = {"command_sent", "command_completed"}
 ORCHESTRATOR_WATER_EVENTS = {"water_draw_started", "water_draw_completed"}
 
@@ -121,7 +132,7 @@ def _cta_timeline_rows(path: Path) -> list[dict[str, Any]]:
             for token in ("fail", "nak", "timeout", "no_ack", "error")
         )
         if not (
-            event in CTA_LIFECYCLE_EVENTS
+            event in CTA_LIFECYCLE_EVENTS or event in HEALTH_EVENTS
             or event in CTA_COMMAND_EVENTS
             or event == "operational_state"
             or failure
@@ -141,6 +152,99 @@ def _cta_timeline_rows(path: Path) -> list[dict[str, Any]]:
         )
         result.append(row)
     return result
+
+
+def _health_seconds(details: dict[str, str], key: str) -> float | str:
+    value = details.get(key, "")
+    return int(value) / 1000 if value.isdecimal() and len(value) <= 18 else ""
+
+
+def build_communication_summary(path: Path | str) -> list[dict[str, Any]]:
+    """Keep link warnings separate from missing replies and command outcomes.
+
+    Preserve controller file order across clock adjustments. Only elapsed
+    times measured by the controller's monotonic clock are reported.
+    """
+    rows: list[dict[str, Any]] = []
+    active: dict[str, dict[str, Any]] = {}
+    pending: dict[tuple[str, str], dict[str, Any]] = {}
+    monitored = False
+    for source in _read_csv(Path(path)):
+        event = source.get("event", "")
+        timestamp = source.get("timestamp_pacific", "")
+        result = source.get("result", "")
+        if event in {"controller_started", "communication_started", "session_reset", "controller_stopped"}:
+            active.clear()
+            pending.clear()
+            continue
+        if source.get("source") == "schedule":
+            key = (source.get("event_id", ""), source.get("command", ""))
+            if event in {"command_sent", "query_sent"}:
+                action = dict(category="Scheduled action", status="No outcome recorded",
+                              first_observed_pacific=timestamp, event_id=key[0], command=key[1])
+                action["overlap"] = bool(active)
+                pending[key] = action
+                rows.append(action)
+            elif event in {"command_completed", "command_exception", "command_rejected",
+                           "query_completed", "query_exception"}:
+                action = pending.pop(key, None)
+                if action is None:
+                    action = dict(category="Scheduled action", event_id=key[0], command=key[1])
+                    rows.append(action)
+                action.update(status="Recorded outcome", last_observed_pacific=timestamp, result=result)
+                # Keep failures even when a command completion precedes the warning.
+                if result in {"ok", "success"} and not active and not action.get("overlap"):
+                    action["omit"] = True
+            continue
+        if event not in HEALTH_EVENTS:
+            continue
+        monitored = True
+        details = dict(token.split("=", 1) for token in (source.get("details") or "").split() if "=" in token)
+        if event in {"communication_degraded", "communication_lost", "serial_recovery", "response_missing"}:
+            for action in pending.values():
+                action["overlap"] = True
+            kind = "Application reply" if event == "response_missing" else "Link warning"
+            if kind not in active:
+                row = dict(category=kind, status="No restoration recorded",
+                           first_observed_pacific=timestamp, first_signal=result)
+                rows.append(row)
+                active[kind] = row
+            row = active[kind]
+            if event == "communication_lost":
+                row["category"] = "Prolonged silence"
+            if event == "serial_recovery":
+                if row["category"] == "Link warning":
+                    row["category"] = "Serial disconnect"
+                row["serial_status"] = result
+                row["reopen_attempts"] = _number(details.get("attempts"))
+        if event == "protocol_reset" and "Link warning" in active:
+            active["Link warning"]["protocol_reset"] = result
+        for kind, row in list(active.items()):
+            link = kind == "Link warning"
+            restored = event == ("communication_restored" if link else "response_restored")
+            if not (restored or event == "communication_summary" or
+                    (link and event in {"communication_degraded", "communication_lost"}) or
+                    (not link and event == "response_missing")):
+                continue
+            row["last_observed_pacific"] = timestamp
+            row["failures"] = _number(details.get("link_failures" if link else "reply_timeouts"))
+            if link:
+                row["silence_s"] = _health_seconds(details, "silence_ms")
+            if restored or event == "communication_summary":
+                if row["first_signal"] != "silence_over_15_minutes":
+                    row["elapsed_s"] = _health_seconds(details, "trouble_ms" if link else "response_gap_ms")
+                row["status"] = "Restored" if restored else "Unresolved at session end"
+                if restored:
+                    row["return_signal"] = result
+                del active[kind]
+        if event == "communication_summary" and result == "no_contact":
+            rows.append(dict(category="Session", status="No contact observed",
+                             last_observed_pacific=timestamp, silence_s=_health_seconds(details, "silence_ms")))
+    if not monitored:
+        return []
+    visible = [{key: value for key, value in row.items() if key in HEALTH_COLUMNS}
+               for row in rows if not row.get("omit")]
+    return visible or [dict(category="Session", status="No warnings recorded")]
 
 
 def _power_timeline_rows(path: Path) -> list[dict[str, Any]]:
@@ -453,6 +557,10 @@ def generate_conformance_report(
             [[row["metric"], row["value"]] for row in commodity],
         ),
     ]
+    health = build_communication_summary(directory / "cta_events.csv")
+    if health:
+        sheets.append(("Communication Health", list(HEALTH_COLUMNS),
+                       [[row.get(column, "") for column in HEALTH_COLUMNS] for row in health]))
     _write_workbook(destination, sheets)
     return destination
 
