@@ -624,6 +624,18 @@ class CtaLogUpdate:
     command: str
     result: str
     operational_state: int | None
+    nak_reason: str = ""
+    execution: str = ""
+
+    def outcome_label(self) -> str:
+        if not self.execution:
+            return CTA_OUTCOME_LABELS.get(self.result, "failed")
+        label = CTA_COMMAND_LABELS.get(self.result, CTA_OUTCOME_LABELS.get(self.result, "failed"))
+        if self.execution == "application_error":
+            label = f"application error ({self.result.replace('_', ' ')})"
+        if self.result in {"nak", "application_nak"} and self.nak_reason:
+            return f"{label} ({self.nak_reason})"
+        return label
 
 
 CTA_OUTCOME_LABELS = {
@@ -631,6 +643,24 @@ CTA_OUTCOME_LABELS = {
     "nak": "rejected (NAK)",
     "timeout": "timed out",
     "no_ack_received": "received no acknowledgment",
+}
+
+
+CTA_COMMAND_LABELS = {
+    "nak": "rejected at the link layer",
+    "application_nak": "rejected by the application",
+    "timeout": "application reply timed out, execution unknown",
+    "no_ack_received": "no Link ACK, execution unknown",
+    "invalid_response": "invalid reply, execution unknown",
+    "serial_disconnected": "serial connection lost, execution unknown",
+    "bad_crc": "checksum error during response wait, execution unknown",
+    "send_error": "transmission failed or incomplete, execution unknown",
+    "error": "controller error, execution unknown",
+    "reboot_pending": "reboot pending, execution unknown",
+    "payload_not_negotiated": "not sent (payload negotiation incomplete)",
+    "payload_too_large": "not sent (payload too large)",
+    "message_type_unsupported": "not sent (unsupported message type)",
+    "invalid_command": "not sent (invalid command)",
 }
 
 
@@ -673,6 +703,11 @@ class CtaEventReader:
                     command=(row.get("command") or "").strip(),
                     result=(row.get("result") or "").strip().lower(),
                     operational_state=state,
+                    nak_reason=(row.get("nak_reason") or "").strip(),
+                    execution=next(
+                        (field.partition("=")[2] for field in (row.get("details") or "").split()
+                         if field.startswith("execution=")), ""
+                    ),
                 )
             )
         return updates
@@ -1273,10 +1308,10 @@ def run_hardware_test(
                 command_label = cta_labels.get(update.event_id)
                 if command_label:
                     if update.event == "command_sent":
-                        cta_status = f"{command_label} sent"
+                        cta_status = f"{command_label} dispatching"
                         publish_running()
                     elif update.event in {"command_completed", "command_exception", "command_rejected"}:
-                        outcome_label = CTA_OUTCOME_LABELS.get(update.result, "failed")
+                        outcome_label = update.outcome_label()
                         cta_status = f"{command_label} {outcome_label}"
                         publish_running()
                 if update.event == "command_completed" and update.event_id:

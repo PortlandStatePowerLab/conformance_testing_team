@@ -23,6 +23,20 @@ You should now see the conformance test schedule open and ready to use
 * The schedule-gui python script times out after 168 hours (7 days) of no post or get requests so that the service ends in case someone forgets about the tmux or python script running
 
 
+## Scheduled CTA command status
+
+The GUI shows dispatch while a command is pending. With controller events
+that include an execution assessment, the GUI distinguishes Link and
+Application rejections, displays available NAK reasons, and flags uncertain
+execution. Acknowledgment alone does not verify physical heater operation.
+Check the matching event ID in `cta_events.csv` for the recorded details.
+The `bad_crc` status identifies a checksum error during the wait. The
+damaged frame may have been unrelated to the scheduled command.
+The `serial_disconnected` status means the controller detected port loss
+while waiting for an acknowledgment or reply. Command execution is unknown.
+Older completion rows retain the previous labels. Test decisions and
+workbook outcomes continue to use the original result codes.
+
 ## Manually run a start a test schedule
 The human-editable test definition is
 `software/schedules/conformance_test_schedule_main.xlsx`. Running the test runner imports

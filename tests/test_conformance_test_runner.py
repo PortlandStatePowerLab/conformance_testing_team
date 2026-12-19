@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from software.conformance_test_runner import (
+    CtaEventReader,
     CutInStateError,
     CutInStateTracker,
     DEFAULT_MASTER_SCHEDULE,
@@ -34,6 +35,34 @@ MASTER_SCHEDULE = REPOSITORY_ROOT / "software" / "schedules" / "conformance_test
 
 
 class ConformanceTestRunnerTests(unittest.TestCase):
+    def test_scheduled_outcome_display_preserves_event_ids_and_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cta_events.csv"
+            path.write_text(
+                "event_id,event,command,result,nak_reason,details\n"
+                "s1,command_completed,shed,nak,Checksum error,execution=link_rejected\n"
+                "s2,command_completed,shed,application_nak,Busy,execution=application_rejected\n"
+                "s3,command_completed,shed,no_ack_received,,execution=unknown\n"
+                "s4,command_completed,shed,timeout,,execution=unknown link_ack=received\n"
+                "s5,command_completed,advanced_load_up,payload_too_large,,execution=not_sent\n"
+                "s6,command_completed,shed,bad_crc,,execution=unknown\n"
+                "s7,command_completed,shed,serial_disconnected,,execution=unknown\n",
+                encoding="utf-8",
+            )
+            rows = CtaEventReader(path).read_new()
+            self.assertEqual([r.event_id for r in rows], ["s1", "s2", "s3", "s4", "s5", "s6", "s7"])
+            self.assertEqual([r.result for r in rows], [
+                "nak", "application_nak", "no_ack_received", "timeout", "payload_too_large", "bad_crc",
+                "serial_disconnected",
+            ])
+            self.assertEqual(rows[0].outcome_label(), "rejected at the link layer (Checksum error)")
+            self.assertEqual(rows[1].outcome_label(), "rejected by the application (Busy)")
+            self.assertIn("execution unknown", rows[2].outcome_label())
+            self.assertIn("execution unknown", rows[3].outcome_label())
+            self.assertIn("not sent", rows[4].outcome_label())
+            self.assertEqual(rows[6].outcome_label(), "serial connection lost, execution unknown")
+            self.assertEqual(rows[5].outcome_label(), "checksum error during response wait, execution unknown")
+
     def test_cta_communication_warnings_include_nak_layer_command_and_reason(self):
         with tempfile.TemporaryDirectory() as directory:
             run_directory = Path(directory)
