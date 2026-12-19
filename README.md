@@ -37,6 +37,16 @@ while waiting for an acknowledgment or reply. Command execution is unknown.
 Older completion rows retain the previous labels. Test decisions and
 workbook outcomes continue to use the original result codes.
 
+The Python runner reads `cta_events.csv` from the beginning on first use.
+It keeps the header and byte position in memory and resumes after the last
+complete CSV record. A partial line or quoted multiline field waits for
+the next append. No checkpoint file is added to the run directory.
+
+Keep the event log append-only during a run. If the file identity changes,
+the file shrinks below the saved position, or the last 128 bytes before
+that position change, the reader starts over. Replacing a log with a copy
+can replay old events. In-place edits earlier in the file can go undetected.
+
 ## Manually run a start a test schedule
 The human-editable test definition is
 `software/schedules/conformance_test_schedule_main.xlsx`. Running the test runner imports

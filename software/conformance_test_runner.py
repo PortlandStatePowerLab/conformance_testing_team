@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, Iterator
 
 # Preserve the documented direct-script launch while allowing package imports.
 if __package__ in (None, ""):
@@ -669,48 +669,80 @@ class CtaEventReader:
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._rows_seen = 0
-        self._file_size_seen = -1
+        self._identity: tuple[int, int] | None = None
+        self._offset = 0
+        self._tail = b""
+        self._header: list[str] | None = None
+
+    @staticmethod
+    def _lines(stream: IO[bytes], end: int) -> Iterator[str]:
+        # A normal iterator EOF lets csv accept an unfinished quoted field.
+        # Signal a temporary boundary instead, even inside a multiline row.
+        while True:
+            start = stream.tell()
+            if start >= end:
+                break
+            line = stream.readline(end - start)
+            if not line.endswith(b"\n"):
+                break
+            yield line.decode("utf-8-sig" if start == 0 else "utf-8")
+        raise EOFError
 
     def read_new(self) -> list[CtaLogUpdate]:
-        if not self.path.is_file():
+        try:
+            stream = self.path.open("rb")
+        except FileNotFoundError:
             return []
-        file_size = self.path.stat().st_size
-        if file_size == self._file_size_seen:
-            return []
-        data = self.path.read_bytes()
-        self._file_size_seen = len(data)
-        final_newline = data.rfind(b"\n")
-        if final_newline < 0:
-            return []
-        complete_text = data[: final_newline + 1].decode("utf-8-sig")
-        rows = list(csv.DictReader(complete_text.splitlines()))
-        if len(rows) < self._rows_seen:
-            self._rows_seen = 0
-        new_rows = rows[self._rows_seen :]
-        self._rows_seen = len(rows)
-        updates: list[CtaLogUpdate] = []
-        for row in new_rows:
-            state_text = (row.get("operational_state") or "").strip()
+        with stream:
+            info = os.fstat(stream.fileno())
+            identity = (info.st_dev, info.st_ino)
+            offset, header = self._offset, self._header
+            # A truncate and rewrite can pass the old offset between polls.
+            if identity == self._identity and info.st_size >= offset:
+                stream.seek(offset - len(self._tail))
+                if stream.read(len(self._tail)) != self._tail:
+                    offset, header = 0, None
+                elif info.st_size == offset:
+                    return []
+            else:
+                offset, header = 0, None
+            stream.seek(offset)
+            rows = csv.DictReader(self._lines(stream, info.st_size), fieldnames=header)
+            updates: list[CtaLogUpdate] = []
             try:
-                state = int(state_text) if state_text else None
-            except ValueError:
-                state = None
-            updates.append(
-                CtaLogUpdate(
-                    event=(row.get("event") or "").strip(),
-                    event_id=(row.get("event_id") or "").strip(),
-                    command=(row.get("command") or "").strip(),
-                    result=(row.get("result") or "").strip().lower(),
-                    operational_state=state,
-                    nak_reason=(row.get("nak_reason") or "").strip(),
-                    execution=next(
-                        (field.partition("=")[2] for field in (row.get("details") or "").split()
-                         if field.startswith("execution=")), ""
-                    ),
-                )
-            )
-        return updates
+                if header is None:
+                    header = rows.fieldnames
+                    offset = stream.tell()
+                for row in rows:
+                    updates.append(self._update(row))
+                    offset = stream.tell()
+            except EOFError:
+                pass  # Resume at the last complete record on the next poll.
+            tail_size = min(offset, 128)
+            stream.seek(offset - tail_size)
+            self._tail = stream.read(tail_size)
+            self._identity, self._offset, self._header = identity, offset, header
+            return updates
+
+    @staticmethod
+    def _update(row: dict[str, str]) -> CtaLogUpdate:
+        state_text = (row.get("operational_state") or "").strip()
+        try:
+            state = int(state_text) if state_text else None
+        except ValueError:
+            state = None
+        return CtaLogUpdate(
+            event=(row.get("event") or "").strip(),
+            event_id=(row.get("event_id") or "").strip(),
+            command=(row.get("command") or "").strip(),
+            result=(row.get("result") or "").strip().lower(),
+            operational_state=state,
+            nak_reason=(row.get("nak_reason") or "").strip(),
+            execution=next(
+                (field.partition("=")[2] for field in (row.get("details") or "").split()
+                 if field.startswith("execution=")), ""
+            ),
+        )
 
 
 class CutInStateError(RuntimeError):
