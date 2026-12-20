@@ -23,6 +23,16 @@ You should now see the conformance test schedule open and ready to use
 * The schedule-gui python script times out after 168 hours (7 days) of no post or get requests so that the service ends in case someone forgets about the tmux or python script running
 
 
+## Check serial trace coverage
+
+Before relying on `cta_serial_frames.csv`, check the run's `cta_controller.log`
+for "Cannot start serial frame recording", "Serial frame recording failed"
+or "Serial frame recording stopped". Check that the trace covers the expected
+final exchanges. A trace can end early with consecutive sequence numbers.
+The live command status and report communication summary do not currently
+flag these recorder failures. If storage itself failed, logs may also be
+incomplete.
+
 ## Scheduled CTA command status
 
 The GUI shows dispatch while a command is pending. With controller events
