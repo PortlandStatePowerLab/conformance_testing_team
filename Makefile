@@ -9,7 +9,7 @@ HEARTBEAT_FLAG = $(if $(filter false,$(HEARTBEAT)),--disable-outside-communicati
 PREFLIGHT_SCHEDULE_FLAG = $(if $(SCHEDULE),--schedule "$(SCHEDULE)",)
 RUNNER_SCHEDULE_FLAG = $(if $(SCHEDULE),--master-schedule "$(SCHEDULE)",)
 
-.PHONY: help test validate schedule-gui report check-heartbeat preflight preflight-water run run-water run-water-configured run-water-calibrated build_cta schedule_cta run_cta test_cta clean_cta clean verify_plot all_plots
+.PHONY: help test validate schedule-gui schedule-gui-preview report check-heartbeat preflight preflight-water run run-water run-water-configured run-water-calibrated build_cta schedule_cta run_cta test_cta clean_cta clean verify_plot all_plots
 
 help:
 	@echo "Water-heater conformance test commands:"
@@ -28,6 +28,7 @@ help:
 	@echo ""
 	@echo "Schedule editor and workflow options:"
 	@echo "  make schedule-gui  Start the local schedule editor on 127.0.0.1:5000"
+	@echo "  make schedule-gui-preview  Preview the editor off-station (no hardware; separate files)"
 	@echo "  SCHEDULE=<csv>  Use a canonical CSV instead of the default XLSX schedule"
 	@echo "  HEARTBEAT=false  Use manual CTA outside communication"
 	@echo "  make check-heartbeat  Check that HEARTBEAT is true or false"
@@ -55,6 +56,9 @@ validate:
 
 schedule-gui:
 	$(PYTHON) -m software.gui.schedule_gui
+
+schedule-gui-preview:
+	$(PYTHON) -m software.gui.schedule_gui --preview
 
 report:
 	@test -n "$(RUN_DIRECTORY)" || (echo "RUN_DIRECTORY is required"; exit 2)
