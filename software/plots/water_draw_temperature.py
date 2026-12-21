@@ -79,6 +79,8 @@ def load_draws(directory: Path) -> list[Draw]:
                     else:
                         stop = datetime.fromisoformat(record["timestamp_pacific"]).replace(tzinfo=None)
                         reason = record.get("stop_reason") or reason
+                        # Peak-based (DOE FHR) stops report their threshold only at the end.
+                        threshold = threshold if threshold is not None else finite(record.get("stop_temp_f"))
                 except (ValueError, KeyError, TypeError):
                     continue
         event_id = next((row["event_id"] for row in rows if row.get("event_id")), path.stem)

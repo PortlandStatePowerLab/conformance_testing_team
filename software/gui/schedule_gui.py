@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
 
 # Support both module and direct-script launches.
 if __package__ in (None, ""):
@@ -47,6 +47,9 @@ try:
         run_preflight,
     )
     from software.cta.wh_information import read_wh_information
+    from software.gui.run_data import RunData, load_run
+    from software.gui.run_results import DOWNLOAD_TYPES, list_runs, run_directory as saved_run_directory, run_file, run_files
+    from software.station.station_identity import station_results_directory
 except ImportError:
     from software.cta.cta_operational_states import EXPECTED_STATES_BY_ACTION
     from software.scheduling.schedule_parser import (
@@ -64,12 +67,21 @@ except ImportError:
         run_preflight,
     )
     from software.cta.wh_information import read_wh_information
+    from software.gui.run_data import RunData, load_run
+    from software.gui.run_results import DOWNLOAD_TYPES, list_runs, run_directory as saved_run_directory, run_file, run_files
+    from software.station.station_identity import station_results_directory
 
 
 GUI_DIRECTORY = Path(__file__).resolve().parent
 SOFTWARE_DIRECTORY = GUI_DIRECTORY.parent
 DEFAULT_SCHEDULE_DIRECTORY = GUI_DIRECTORY / "gui_schedules"
 EDITOR_PATH = GUI_DIRECTORY / "templates" / "schedule_gui.html"
+STATIC_DIRECTORY = GUI_DIRECTORY / "static"
+PAGE_PATHS = {
+    "/live": GUI_DIRECTORY / "templates" / "live.html",
+    "/data": GUI_DIRECTORY / "templates" / "data.html",
+}
+STATIC_CONTENT_TYPES = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8"}
 SAFE_SCHEDULE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
 STATION_HOSTNAME = re.compile(r"WH[-_]?station[-_]?(\d+)\Z", re.IGNORECASE)
 MAX_REQUEST_BYTES = 1_000_000
@@ -107,7 +119,12 @@ def load_station_equipment(
     if not isinstance(value, dict):
         raise ValueError("equipment information must be a JSON object")
     missing = sorted(set(EQUIPMENT_FIELDS).difference(value))
-    extra = sorted(set(value).difference(set(EQUIPMENT_FIELDS) | {"temperature_setpoint_f"}))
+    from software.station.equipment_metadata import FHR_ELEMENT_RELEASE_FIELD, fhr_release_on_element_cut_out
+
+    # Optional fields: the setpoint, and whether FHR draws may start at element cut-out.
+    extra = sorted(set(value).difference(
+        set(EQUIPMENT_FIELDS) | {"temperature_setpoint_f", FHR_ELEMENT_RELEASE_FIELD}
+    ))
     if missing or extra:
         raise ValueError(
             f"equipment fields invalid; missing={missing}, unexpected={extra}"
@@ -129,6 +146,7 @@ def load_station_equipment(
         or not math.isfinite(float(value["temperature_setpoint_f"]))
     ):
         raise ValueError("equipment temperature_setpoint_f must be finite")
+    fhr_release_on_element_cut_out(value)  # raises unless absent, true, or false
     from software.station.equipment_metadata import generate_public_equipment
 
     public_directory = (
@@ -161,6 +179,17 @@ def current_run(run_directory: Path) -> dict[str, Any] | None:
         return status
     except (KeyError, OSError, ValueError, json.JSONDecodeError):
         return {"state": "unknown", "error": "run status could not be read"}
+
+
+def current_run_progress(run_directory: Path, run: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the runner's latest schedule progress for the current run, if any."""
+    run_id = run.get("run_id")
+    if not run_id:
+        return None
+    try:
+        return _read_json(run_directory / str(run_id) / "runner_progress.json")
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
 
 
 def run_is_active(run_directory: Path) -> bool:
@@ -555,6 +584,46 @@ def schedule_uses_water(path: Path) -> bool:
     return any(event.event_type == "water_draw" for event in load_schedule(path))
 
 
+def parse_live_cursor(query: str) -> dict[str, int] | None:
+    """Return the browser's per-series point counts, or None to resend everything."""
+    values = parse_qs(query).get("cursor")
+    if not values:
+        return None
+    try:
+        cursor = json.loads(values[0])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(cursor, dict):
+        return None
+    return {
+        str(name): count for name, count in cursor.items()
+        if isinstance(count, int) and not isinstance(count, bool) and count >= 0
+    }
+
+
+class LiveRunCache:
+    """Share one incrementally updated RunData per active run directory."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._runs: dict[Path, RunData] = {}
+
+    def snapshot(self, directory: Path, cursor: dict[str, int] | None) -> dict[str, Any]:
+        with self._lock:
+            data = self._runs.get(directory)
+            if data is None:
+                # Only the active run is cached; forget finished ones.
+                self._runs = {directory: RunData(directory)}
+                data = self._runs[directory]
+            data.update()
+            appended, new_cursor = data.points_since(cursor)
+            return {
+                "cursor": new_cursor,
+                "appended": appended,
+                "stats": data.statistics(now=time.time()),
+            }
+
+
 class ScheduleGuiHandler(BaseHTTPRequestHandler):
     schedule_directory = DEFAULT_SCHEDULE_DIRECTORY
     editor_path = EDITOR_PATH
@@ -565,17 +634,87 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
     run_lock = threading.Lock()
     run_directory = DEFAULT_RUN_DIRECTORY
     preflight_receipts: dict[str, float] = {}
+    live_cache = LiveRunCache()
+    results_root = SOFTWARE_DIRECTORY.parent / "saved_data" / "conformance_runs"
+
+    def _results_directory(self) -> Path:
+        """This station's saved results, as the runner names them (WH-<n>)."""
+        return station_results_directory(self.results_root, self.hostname)
 
     def _record_http_activity(self) -> None:
         self.server.last_http_activity = time.monotonic()
 
     def _json(self, status: HTTPStatus, payload: Any) -> None:
-        body = json.dumps(payload).encode("utf-8")
+        self._send_bytes(status, json.dumps(payload).encode("utf-8"), "application/json; charset=utf-8")
+
+    def _send_bytes(self, status: HTTPStatus, body: bytes, content_type: str) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_results(self, path: str) -> None:
+        results = self._results_directory()
+        if path == "/api/results":
+            run = current_run(self.run_directory)
+            active = run.get("result_directory") if run and run.get("state") in ACTIVE_RUN_STATES else None
+            self._json(HTTPStatus.OK, {
+                "station_directory": results.name,
+                "runs": list_runs(results, exclude=Path(active) if active else None),
+            })
+            return
+        parts = [unquote(part) for part in path[len("/api/results/"):].split("/")]
+        directory = saved_run_directory(results, parts[0]) if parts and parts[0] else None
+        if directory is None:
+            self._json(HTTPStatus.NOT_FOUND, {"error": "run not found"})
+            return
+        if parts[1:] == ["data"]:
+            data = load_run(directory)
+            appended, _ = data.points_since(None)
+            self._json(HTTPStatus.OK, {
+                "name": directory.name,
+                "appended": appended,
+                "stats": data.statistics(),
+                "files": run_files(directory),
+            })
+            return
+        if len(parts) == 3 and parts[1] == "files":
+            target = run_file(directory, parts[2])
+            if target is not None:
+                self._send_bytes(HTTPStatus.OK, target.read_bytes(), DOWNLOAD_TYPES[target.suffix])
+                return
+        self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
+    def _send_live(self, query: str) -> None:
+        run = current_run(self.run_directory)
+        if not run or run.get("state") not in ACTIVE_RUN_STATES:
+            self._json(HTTPStatus.CONFLICT, {"error": "no test is running", "run": run})
+            return
+        configured = run.get("result_directory")
+        if not configured or not Path(configured).is_dir():
+            # Launching: the runner has not created its result directory yet.
+            self._json(HTTPStatus.OK, {"run": run, "cursor": {}, "appended": {}, "stats": None})
+            return
+        try:
+            payload = self.live_cache.snapshot(Path(configured), parse_live_cursor(query))
+        except OSError as exc:
+            self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": f"run data could not be read: {exc}", "run": run})
+            return
+        progress = current_run_progress(self.run_directory, run)
+        self._json(HTTPStatus.OK, {"run": run, "progress": progress, **payload})
+
+    def _send_static(self, name: str) -> None:
+        """Serve one vendored file directly inside STATIC_DIRECTORY by exact name."""
+        allowed = {
+            path.name: path for path in STATIC_DIRECTORY.iterdir()
+            if path.is_file() and path.suffix in STATIC_CONTENT_TYPES
+        } if STATIC_DIRECTORY.is_dir() else {}
+        path = allowed.get(name)
+        if path is None:
+            self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+            return
+        self._send_bytes(HTTPStatus.OK, path.read_bytes(), STATIC_CONTENT_TYPES[path.suffix])
 
     def _request_json(self) -> dict[str, Any]:
         try:
@@ -671,7 +810,23 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
             self.preflight_lock.release()
 
     def do_GET(self) -> None:
+        url = urlsplit(self.path)
+        # Polling from the Live and Data pages deliberately does not keep an idle GUI alive.
+        if url.path == "/api/live":
+            self._send_live(url.query)
+            return
+        if url.path == "/api/live/status":
+            run = current_run(self.run_directory)
+            active = bool(run and run.get("state") in ACTIVE_RUN_STATES)
+            self._json(HTTPStatus.OK, {"active": active, "run": run})
+            return
         self._record_http_activity()
+        if url.path in PAGE_PATHS:
+            self._send_bytes(HTTPStatus.OK, PAGE_PATHS[url.path].read_bytes(), "text/html; charset=utf-8")
+            return
+        if url.path == "/api/results" or url.path.startswith("/api/results/"):
+            self._send_results(url.path)
+            return
         if self.path == "/":
             body = self.editor_path.read_bytes()
             self.send_response(HTTPStatus.OK)
@@ -679,6 +834,9 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            return
+        if self.path.startswith("/static/"):
+            self._send_static(unquote(self.path[len("/static/"):]))
             return
         if self.path == "/api/schedules":
             self._json(

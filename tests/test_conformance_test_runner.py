@@ -19,6 +19,7 @@ from software.conformance_test_runner import (
     clock_text,
     generate_final_outputs,
     publish_run_results,
+    progress_fields,
     progress_text,
     prepare_master_schedule,
     safe_identifier,
@@ -410,8 +411,54 @@ class ConformanceTestRunnerTests(unittest.TestCase):
         reporter.finish(2, "completed")
         self.assertTrue(output.getvalue().endswith("\n"))
 
+    def test_gui_progress_file_is_written_every_few_seconds(self):
+        events = load_schedule(MASTER_SCHEDULE)
+        clock = [100.0]
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict("os.environ", {"CONFORMANCE_GUI_STAGE_PATH": f"{directory}/runner_stage.json"}), \
+                patch("software.conformance_test_runner.time.monotonic", side_effect=lambda: clock[0]):
+            progress_path = Path(directory) / "runner_progress.json"
+            reporter = ProgressReporter(events, stream=io.StringIO())
+            reporter.update(60)
+            first = json.loads(progress_path.read_text())
+            clock[0] += 2
+            reporter.update(62)
+            self.assertEqual(json.loads(progress_path.read_text())["elapsed_seconds"], 60)
+            clock[0] += 5
+            reporter.update(67)
+            later = json.loads(progress_path.read_text())
+            self.assertFalse(Path(directory, "runner_stage.json").exists())
+
+        self.assertEqual(first["elapsed_seconds"], 60)
+        self.assertEqual(first["status"], "running")
+        self.assertIn("next_event_id", first)
+        self.assertIn("updated_at", first)
+        self.assertEqual(later["elapsed_seconds"], 67)
+
+    def test_progress_fields_match_progress_text(self):
+        events = load_schedule(MASTER_SCHEDULE)
+        fields = progress_fields(events, 60)
+        self.assertIn(f"{fields['percent']:5.1f}%", progress_text(events, 60))
+        self.assertIn(f"phase {fields['phase']}", progress_text(events, 60))
+
     def test_clock_text_supports_tests_longer_than_one_day(self):
         self.assertEqual(clock_text(25 * 3600), "25:00:00")
+
+    def test_only_fhr_temp_drop_uses_the_peak_stop_rule(self):
+        commands = {}
+        with tempfile.TemporaryDirectory() as directory:
+            equipment = Path(directory) / "equipment.json"
+            equipment.write_text(json.dumps({"temperature_setpoint_f": 125}), encoding="utf-8")
+            for draw_type in ("temp drop", "fhr temp drop"):
+                event = SimpleNamespace(event_id="draw", draw_type=draw_type, temp_drop_f=15.0, max_draw_minutes=60.0)
+                with patch("software.conformance_test_runner.start_process") as start_process:
+                    _launch_water_draw(event, Path(directory), enable_output=False,
+                                       sensor_configuration=None, equipment_configuration=equipment)
+                commands[draw_type] = start_process.call_args.args[1]
+        for command in commands.values():
+            self.assertEqual(command[command.index("--draw-type") + 1], "temp_drop")
+        self.assertNotIn("--stop-rule", commands["temp drop"])
+        self.assertEqual(commands["fhr temp drop"][commands["fhr temp drop"].index("--stop-rule") + 1], "peak")
 
     def test_water_draw_receives_archived_sensor_configuration(self):
         event = SimpleNamespace(event_id="water_draw_1", target_volume_gal=5.0)

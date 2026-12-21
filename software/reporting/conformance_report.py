@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import math
 import os
 import tempfile
@@ -64,7 +65,7 @@ CTA_LIFECYCLE_EVENTS = {
     "controller_stopped",
 }
 CTA_COMMAND_EVENTS = {"command_sent", "command_completed"}
-ORCHESTRATOR_WATER_EVENTS = {"water_draw_started", "water_draw_completed"}
+ORCHESTRATOR_WATER_EVENTS = {"water_draw_started", "water_draw_completed", "draw_release"}
 
 SPREADSHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 RELATIONSHIP_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -193,6 +194,13 @@ def _water_event_rows(path: Path) -> list[dict[str, Any]]:
                 "result": source.get("status", ""),
             }
         )
+        if event == "draw_release":
+            try:
+                trigger = json.loads(source.get("details") or "{}").get("trigger")
+            except json.JSONDecodeError:
+                trigger = None
+            if trigger:
+                row["result"] = f"released ({trigger})"
         result.append(row)
     return result
 

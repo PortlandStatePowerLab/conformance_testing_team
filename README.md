@@ -68,6 +68,10 @@ Outside Communication at 0:00, Load Up at 0:15, then Load Up or Shed at 13:00,
 ending at 30:00. Restore sends only Outside Communication at 31:15 and ends at
 41:15. Load Up and Shed durations are requested as 60 minutes.
 
+Water draws have five types: `Volume`, `Cut-in`, and `Temp Drop` (described
+here), and `FHR Temp Drop` and `FHR Final` for DOE first-hour rating tests
+(described under [FHR Temp Drop draws](#fhr-temp-drop-draws)).
+
 Water Draw `Time (min)` is represented by `max_draw_minutes` and appears in
 the browser editor as **Max time (min)**. A `Cut-in` draw uses `TBD` for its
 start and requires only Max time. It waits for the first CTA command's fresh
@@ -75,8 +79,9 @@ cut-out OpState, draws until the
 corresponding cut-in OpState, closes the valve, and waits for the subsequent
 cut-out. Its Max time applies only while the valve is open; after cut-in closes
 the valve, a fixed 12-hour watchdog limits the wait for recovery cut-out. It must
-be the first water draw and followed by a Volume or Temp Drop draw with a
-`TBD` start; that draw is released immediately by the recovery cut-out.
+be the first water draw and followed by a Volume, Temp Drop, or FHR Temp Drop
+draw with a `TBD` start. A Volume or Temp Drop draw is released immediately by
+the recovery cut-out; an FHR Temp Drop draw starts 5 minutes after it.
 The orchestrator consumes the controller's existing 30-second
 `cta_events.csv` OpState records and does not issue additional CTA reads.
 
@@ -87,19 +92,106 @@ the system allows 30 minutes for heating to begin; if it never begins, the test
 ends and remaining draws are logged as skipped. Heating already active at valve
 closure counts. Recovery heating has a 12-hour timeout from its first observation.
 
-Use `TBD` Test End after a final Temp Drop or a final TBD Volume to continue
-recording for 30 minutes after valve closure. If heating is active, or first
+Use `TBD` Test End after a final Temp Drop, FHR Temp Drop, or TBD Volume to
+continue recording for 30 minutes after valve closure. After an `FHR Final`
+draw, a `TBD` Test End ends the test when that draw ends (see below). If heating is active, or first
 starts during that window, wait for idle and then record another 30 minutes.
 Only that first heating phase extends the timer; later cycles do not reset it.
 A fixed Test End still stops the test at the scheduled time.
 
 OpState controls recovery (running: 1/2/3/7/12/13; idle: 0/4/6/8/11/14).
 Electrical power continues to be recorded in `power.csv` as supporting evidence;
-it does not override OpState. Invalid states, failed reads, and readings older
+it does not override OpState, except for FHR Temp Drop draws (below).
+Invalid states, failed reads, and readings older
 than two minutes cannot release a dependent draw or complete observation. If
 fresh states remain unavailable, the wait fails after the observation deadline
 plus 12 hours. Schedule duration previews include recovery allowances and are
 estimates, not the actual start times of TBD draws.
+
+### FHR Temp Drop draws
+
+`FHR Temp Drop` implements the DOE first-hour rating rule for heat pump water
+heaters with supplemental resistive heating: start each successive draw
+immediately after the first of either the compressor or the uppermost
+resistive element cuts out. It uses the same fields as Temp Drop (Temp Drop
+and Max time), but stops as the DOE procedure requires: when the outlet falls
+to the draw's own maximum outlet temperature (T*max,i, taken from 15 seconds
+after the valve opens) minus the Temp Drop value, held for 20 consecutive
+samples. Regular Temp Drop draws stop at the station setpoint minus the
+Temp Drop value. The peak and stop temperature of each FHR draw are recorded in
+its `WATER_DRAW_STOPPED` log line.
+
+The first FHR Temp Drop either has a fixed start time or, to follow the DOE
+start, is a `TBD` draw directly after a Cut-in draw: schedule Run Normal at
+00:00:00, then a `TBD` Cut-in (the preconditioning draw: open on cut-out, close
+on cut-in), then `TBD` FHR Temp Drop draws. The first FHR draw then starts 5
+minutes after the Cut-in's recovery cut-out (OpState idle, i.e. all
+temperature controllers satisfied), as DOE specifies for heaters whose
+internal tank temperatures cannot be measured; it is logged as a
+`draw_release` with trigger `cut_out_plus_5_min`. Later FHR Temp Drop draws
+must use `TBD` and may follow a Volume, Temp Drop, or FHR Temp Drop draw.
+
+OpState cannot tell which heat source is running, so element cut-out is
+detected from `power.csv`: after the previous valve closes, power at or above
+3000 W marks the element on, and power below 1500 W for 5 seconds marks it off.
+If the element never runs, a fresh idle OpState (compressor cut-out) releases
+the draw instead. A compressor cut-out while the element is still on is not
+detected. Power readings older than 150 seconds, or with a non-`ok` status,
+cannot release a draw. The 30-minute heating window, 12-hour recovery limit,
+and test-ending behavior match other TBD draws.
+
+DOE only allows the element cut-out start when the water above the thermostat
+is within 125 ± 5 °F; otherwise the next draw starts when the compressor cuts
+out. The stations cannot measure that temperature before a draw, so:
+
+* By default the condition is assumed. Each release is logged in
+  `orchestrator_events.csv` as `draw_release` with its `trigger`
+  (`element_cut_out` or `compressor_cut_out`) and `temperature_condition`
+  (`assumed_not_measured` for element cut-out, `not_applicable` otherwise).
+  The event timeline and Data page report the peak outlet temperature in the
+  first 60 seconds of each draw released by element cut-out and whether it was
+  in range, as after-the-fact evidence.
+* For a heater known not to meet it, set
+  `"fhr_release_on_element_cut_out": false` in its private equipment record
+  (see `saved_data/equipment/README.md`). Element on/off is then still logged,
+  but FHR draws start only at compressor cut-out (fresh idle OpState). HPWH-C
+  is an example: on 2026-11-27 its element cut out with the top of the tank at
+  about 113-115 °F.
+
+### FHR Final draw and the one-hour end
+
+DOE first-hour rating counts only the draws that fit in one hour from the
+start of the first draw. Add an `FHR Final` draw (start `TBD`, Max time only)
+after the FHR Temp Drop draws and before a `TBD` Test End to end the test that
+way; `software/gui/gui_schedules/FHR-DOE-1hr.csv` is a ready example for
+HPWH-C (Run Normal, Cut-in, one FHR Temp Drop, FHR Final). Heaters that recover
+faster need more FHR Temp Drop rows; any not started within the hour are skipped. FHR Final must follow an
+FHR Temp Drop and be the last draw. Without an FHR Final draw there is no
+one-hour limit: FHR Temp Drop draws continue until the schedule's Test End.
+
+The hour is timed from the launch of the first FHR Temp Drop draw (logged as
+`fhr_one_hour` `clock_started`, a few seconds before its valve opens). At one
+hour:
+
+* If a draw is running, it finishes by its own rule and the test ends
+  (`fhr_one_hour` `draw_in_progress`); FHR Final is skipped.
+* Otherwise any wait for the next cut-out is cancelled, FHR Temp Drop draws not
+  yet started are skipped (`water_draw_skipped`, reason
+  `fhr_one_hour_reached`), and FHR Final starts (`draw_release`, trigger
+  `fhr_one_hour`). As Appendix E specifies, it runs at least 30 seconds and
+  then stops at the first outlet reading at or below the cut-off temperature
+  of the previous draw (T*min,n-1, that draw's peak minus its Temp Drop, from
+  its `WATER_DRAW_STOPPED` line). Its own `WATER_DRAW_STOPPED` line records
+  `exceeded_cutoff_in_min_run`; `false` means no outlet reading exceeded the
+  cut-off within 30 seconds, so DOE gives it zero credit (V* = 0), which the
+  Live and Data pages show. The test ends when the final draw ends.
+
+If heating is not seen within 30 minutes after an FHR draw, no further FHR
+Temp Drop starts, but FHR Final still runs at one hour. If the previous draw's
+cut-off is unknown (for example in a run without water output), FHR Final is
+skipped with reason `previous_cut_off_unknown`. On HPWH-C only one FHR Temp
+Drop fits in the hour, so a run takes about 5 hours (preconditioning recovery,
+the first draw, then the final draw at one hour).
 
 Completed tests also generate `water_draw_temperature.png` when draw data
 contains recorded water flow and outlet temperatures. The image has one panel
@@ -169,6 +261,37 @@ skip final plot/report generation and automatic Git publishing. Once the GUI
 shows `stopped`, a separately confirmed **Delete stopped results** action can
 remove that run's local saved-result directory; the small GUI status record is
 retained for audit purposes.
+
+### Live and Data pages
+
+The GUI has two read-only pages, linked from the navigation bar at the top
+of every page. Both only read files the runner already writes; they never use
+the CTA port, I2C bus, or valve.
+
+* **Live** (`/live`) appears while a test is running. Every 5 seconds it shows
+  schedule progress (percent, phase, next event, remaining time), current
+  operational state and power (labelled element, compressor, or idle), energy
+  used and EnergyTake, the open water draw, CTA command results and link NAK
+  counts, and warnings when power or OpState data stop arriving. Charts show
+  stepped real power over an operational-state band, outlet/inlet/ambient
+  temperature and flow during draws, and EnergyTake, on one Pacific-time axis
+  with event markers. Drag to zoom; double-click to reset. When the test ends,
+  the page links to that run on the Data page.
+* **Data** (`/data`) lists this station's saved runs
+  (`saved_data/conformance_runs/WH-<n>/`) newest first, with a name filter.
+  Opening a run (linkable as `/data?run=<run name>`) shows the same charts and
+  statistics, its water draws (including FHR release triggers and the outlet
+  temperature check), its PNG plots, and downloads for its CSV files and
+  `conformance_test_report.xlsx`.
+
+Water temperature appears only during draws, because the outlet sensor is
+read only while a draw is running. Power rows are written on changes of 40 W
+or more and at least every 60 seconds.
+
+Polling from these pages does not reset the GUI's 168-hour idle timeout, so a
+forgotten browser tab does not keep the GUI running. Charts use uPlot 1.6.32,
+vendored in `software/gui/static/` (see its README) so the pages work through
+the SSH tunnel without internet access.
 
 Validate the schedule without accessing hardware:
 
