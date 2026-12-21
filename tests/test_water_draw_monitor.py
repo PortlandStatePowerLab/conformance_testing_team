@@ -9,9 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from software.helpers.sensor_conversion import (
+from software.sensors.sensor_conversion_math import (
     NOMINAL_SENSOR_CONFIG,
-    counts_to_voltage,
+    adc_counts_to_voltage,
 )
 from software.sensors import SensorSnapshot
 from software.monitoring.water_draw_monitor import (
@@ -168,7 +168,7 @@ class WaterDrawTests(unittest.TestCase):
 
     def test_adc_conversion_uses_4096_code_divisor(self):
         self.assertAlmostEqual(
-            counts_to_voltage(2048, NOMINAL_SENSOR_CONFIG), 2.048
+            adc_counts_to_voltage(2048, NOMINAL_SENSOR_CONFIG), 2.048
         )
 
     def test_default_sample_interval_is_half_second(self):

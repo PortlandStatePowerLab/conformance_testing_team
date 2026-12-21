@@ -93,12 +93,12 @@ def run(calibration_directory: Path) -> int:
     # Hardware imports stay deferred so --help and module imports work off-station.
     from smbus2 import SMBus
 
-    from software.helpers.hardware_map import I2C_BUS
-    from software.helpers.helper_power_functions import (
+    from software.power.acs37800_calibration import (
         calibrate,
         get_calibration_from_JSON,
-        read_measurement_values,
     )
+    from software.power.acs37800_driver import read_measurement_values
+    from software.station.station_hardware_map import ACS37800_I2C_BUS as I2C_BUS
 
     resolved_directory = calibration_directory.resolve()
     resolved_directory.mkdir(parents=True, exist_ok=True)

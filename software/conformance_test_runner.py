@@ -47,29 +47,24 @@ from software.runtime.first_cut_out_release import (
 )
 from software.runtime.power_csv_reader import PowerCsvReader
 
-from software.helpers.pacific_time import pacific_filename_timestamp, pacific_timestamp
+from software.common.pacific_time import pacific_filename_timestamp, pacific_timestamp
+from software.common.paths import (
+    CONFORMANCE_REPOSITORY,
+    DEFAULT_CALIBRATION_DIRECTORY,
+    DEFAULT_CANONICAL_SCHEDULE,
+    DEFAULT_CTA_BINARY,
+    DEFAULT_CTA_DIRECTORY,
+    DEFAULT_CTA_SCHEDULE,
+    DEFAULT_EQUIPMENT_DIRECTORY,
+    DEFAULT_MASTER_SCHEDULE,
+    DEFAULT_RESULTS_ROOT,
+    ROOT_DIRECTORY,
+    SOFTWARE_DIRECTORY,
+)
 from software.station.equipment_metadata import FHR_ELEMENT_RELEASE_FIELD, fhr_release_on_element_cut_out
 from software.station.station_identity import station_results_directory
 
 
-SOFTWARE_DIRECTORY = Path(__file__).resolve().parent
-CONFORMANCE_REPOSITORY = SOFTWARE_DIRECTORY.parent
-ROOT_DIRECTORY = CONFORMANCE_REPOSITORY.parent
-DEFAULT_MASTER_SCHEDULE = SOFTWARE_DIRECTORY / "schedules" / "conformance_test_schedule_main.xlsx"
-DEFAULT_CANONICAL_SCHEDULE = SOFTWARE_DIRECTORY / "schedules" / "conformance_test_schedule.csv"
-DEFAULT_RESULTS_ROOT = CONFORMANCE_REPOSITORY / "saved_data" / "conformance_runs"
-DEFAULT_EQUIPMENT_DIRECTORY = CONFORMANCE_REPOSITORY / "saved_data" / "private" / "equipment"
-DEFAULT_CALIBRATION_DIRECTORY = CONFORMANCE_REPOSITORY / "saved_data" / "calibration"
-DEFAULT_CTA_DIRECTORY = ROOT_DIRECTORY / "cta_2045_controller" / "dcs" / "controller"
-DEFAULT_CTA_BINARY = (
-    ROOT_DIRECTORY
-    / "cta_2045_controller"
-    / "dcs"
-    / "build"
-    / "debug"
-    / "cta2045_controller"
-)
-DEFAULT_CTA_SCHEDULE = DEFAULT_CTA_DIRECTORY / "schedule.csv"
 DEFAULT_PRESTART_SECONDS = 15.0
 DEFAULT_GIT_PUSH_RETRIES = 5
 DEFAULT_GIT_TIMEOUT_SECONDS = 60.0

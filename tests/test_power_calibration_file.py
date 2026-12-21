@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from software.helpers.helper_power_functions import (
+from software.power.acs37800_calibration import (
     get_calibration_from_JSON,
     set_calibration,
 )
@@ -38,7 +38,7 @@ class PowerCalibrationFileTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with patch(
-                "software.helpers.helper_power_functions.socket.gethostname",
+                "software.power.acs37800_calibration.socket.gethostname",
                 return_value="WH-station3",
             ):
                 loaded = get_calibration_from_JSON(str(calibration_dir), directory)
@@ -53,7 +53,7 @@ class PowerCalibrationFileTests(unittest.TestCase):
                 json.dumps(POWER), encoding="utf-8"
             )
             with patch(
-                "software.helpers.helper_power_functions.socket.gethostname",
+                "software.power.acs37800_calibration.socket.gethostname",
                 return_value="WH-station2",
             ):
                 loaded = get_calibration_from_JSON(str(calibration_dir), directory)

@@ -9,14 +9,15 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from software.helpers import helper_power_functions as driver
-from software.helpers import helper_power_functions as calibration_module
+from software.power import acs37800_driver as driver
+from software.power import acs37800_calibration as calibration_module
 
 CALIBRATION_MODULE = calibration_module.__name__
 
@@ -141,7 +142,10 @@ class DriverCharacterizationTests(unittest.TestCase):
 
 class PiNumberCharacterizationTests(unittest.TestCase):
     def test_get_pi_number_reads_trailing_hostname_digits(self):
-        from software.helpers.helper_power_functions import get_pi_number
+        # The diagnostics helper imports smbus2 at module level; keep that
+        # import out of sys.modules so other tests still see it absent.
+        with patch.dict(sys.modules):
+            from diagnostics.helpers_diagnostics.helper_power_diagnostics import get_pi_number
 
         with redirect_stdout(io.StringIO()):
             with patch("socket.gethostname", return_value="WH-station12"):

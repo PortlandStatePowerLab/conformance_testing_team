@@ -11,7 +11,7 @@ import sys
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
-from software.helpers.exception_notes import add_exception_note
+from software.common.exception_notes import add_exception_note
 from software.valve import build_gpio_valve
 from software.valve.valve_diagnostic import MAX_PULSE_SECONDS, run_valve_diagnostic
 

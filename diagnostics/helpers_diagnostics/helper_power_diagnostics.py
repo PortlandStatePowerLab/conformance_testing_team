@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import socket
 import sys
 import time
@@ -14,25 +15,42 @@ from smbus2 import SMBus
 # -----------------------------
 # Helpers
 # -----------------------------
-from helpers.helper_power_functions import (
+from software.power.acs37800_calibration import (
+    get_calibration_from_JSON,
+    set_calibration,
+    calibrate,
+)
+from software.power.acs37800_driver import (
     #get_integer_from_u16,
     #get_integer_from_s16,
     #get_32_bit_little_endian,
     get_power_data,
     #get_power_factor_from_11bit_register,
-    get_calibration_from_JSON,
-    set_calibration,
     read_measurement_values,
-    calibrate,
-    get_pi_number,
 )
-
-from helpers.hardware_map import (
-        I2C_BUS,
+from software.station.station_hardware_map import (
+        ACS37800_I2C_BUS as I2C_BUS,
         ACS37800_I2C_ADDR,
 )
 
 OUTPUT_FOLDER = Path("power_diagnostics")
+
+
+def get_pi_number():
+    # Get the current hostname safely
+    hostname = socket.gethostname()  # e.g., "WH-station12"
+
+    # Match one or more digits strictly at the end of the string
+    result = re.search(r'\d+$', hostname)
+
+    if result:
+        # Extract the full string match and convert to an integer
+        #station_number = int(station_match.group())
+        print(f"Verified station number: {result}")
+        return result.group()        
+    else:
+        print("ERROR: Could not find a station number at the end of the hostname.")
+
 
 EEPROM_REGISTERS = {
     0x0B: "EEPROM_CURRENT_TRIM_AVERAGING",

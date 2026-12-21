@@ -6,7 +6,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from software.helpers.helper_power_functions import calibrate
+from software.power.acs37800_calibration import calibrate
 
 
 class PowerCalibrationConfirmationTests(unittest.TestCase):
@@ -30,7 +30,7 @@ class PowerCalibrationConfirmationTests(unittest.TestCase):
         path.write_text(original_text)
         output = io.StringIO()
         with patch("builtins.input", side_effect=answers) as prompt, patch(
-            "software.helpers.helper_power_functions.read_raw_measurement_values",
+            "software.power.acs37800_calibration.read_raw_measurement_values",
             side_effect=reads,
         ) as read, redirect_stdout(output):
             saved = calibrate(object(), power, str(directory), str(root), hostname="WH-station1")

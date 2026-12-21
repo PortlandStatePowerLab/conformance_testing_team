@@ -12,8 +12,15 @@ the program prints IRMS for 10 seconds. You can then run the normal
 diagnostic program without power-cycling and test the desired load.
 """
 
+from pathlib import Path
+import sys
+
 from smbus2 import SMBus
 import time
+
+# Allow running this file directly as well as with python -m.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # repo root
 
 
 ACS37800_I2C_ADDR = 0x60

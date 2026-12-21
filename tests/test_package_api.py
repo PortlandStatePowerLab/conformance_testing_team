@@ -156,12 +156,6 @@ assert "RPi.GPIO" not in sys.modules
                     ),
                 )
 
-    def test_helpers_does_not_reexport_cold_water_socket_support(self) -> None:
-        """The legacy helpers packagemust not expose cold-water internals."""
-        helpers = importlib.import_module("software.helpers")
-
-        self.assertFalse(hasattr(helpers, "_unix_socket_family"))
-
 
 if __name__ == "__main__":
     unittest.main()

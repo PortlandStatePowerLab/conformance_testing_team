@@ -33,6 +33,7 @@ VALVE_PIN = 17
 # region ACS37800 Configuration
 
 # ACS37800 is on the PCB and communicates over Pi-side I2C.
+ACS37800_I2C_BUS = 1
 ACS37800_I2C_ADDR = 0x60
 ACS_DIO0_GPIO = 18
 ACS_DIO1_GPIO = 26

@@ -19,7 +19,7 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
-from software.helpers.pacific_time import (
+from software.common.pacific_time import (
     PACIFIC_TIMEZONE,
     pacific_filename_timestamp,
     pacific_timestamp,
@@ -209,12 +209,12 @@ def run_monitor(args: argparse.Namespace, stop_event: threading.Event) -> int:
     # Hardware imports are intentionally deferred so parsing and unit tests work on Windows.
     from smbus2 import SMBus
 
-    from software.helpers.hardware_map import I2C_BUS
-    from software.helpers.helper_power_functions import (
+    from software.power.acs37800_calibration import (
         calibrate,
         get_calibration_from_JSON,
-        read_measurement_values,
     )
+    from software.power.acs37800_driver import read_measurement_values
+    from software.station.station_hardware_map import ACS37800_I2C_BUS as I2C_BUS
 
     output_path = args.output_csv or _default_output_path()
     output_path = output_path.resolve()

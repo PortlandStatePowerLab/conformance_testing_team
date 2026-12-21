@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-ENTRY_POINT_DIRECTORIES = ("software",)
+ENTRY_POINT_DIRECTORIES = ("software", "diagnostics")
 # Entry points without argparse: running them would act on hardware, so only
 # check that they import with the hardware modules stubbed.
 IMPORT_ONLY = frozenset({

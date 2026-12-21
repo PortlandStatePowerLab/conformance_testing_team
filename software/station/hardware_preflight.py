@@ -21,7 +21,7 @@ from typing import Callable, Sequence
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
-from software.conformance_test_runner import (
+from software.common.paths import (
     DEFAULT_CANONICAL_SCHEDULE,
     DEFAULT_CTA_BINARY,
     DEFAULT_RESULTS_ROOT,
