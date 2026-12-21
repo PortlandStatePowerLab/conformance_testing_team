@@ -21,7 +21,7 @@ flowchart LR
 
     conversion["software/sensors/sensor_conversion_math.py<br/>Flow range 0.2..10.0 GPM"]
     legacyConversion["software/helpers/sensor_conversion.py<br/>Flow range 0.0..10.0 GPM"]
-    ambient["diagnostics/test_ambient_temp.py<br/>Local CH_COLD = 3<br/>ADC_MAX = 4095"]
+    ambient["diagnostics/test_ambient_temp.py (removed)<br/>Local CH_COLD = 3<br/>ADC_MAX = 4095"]
 
     workflow["software/runtime/controlled_water_draw_workflow.py<br/>5 min / 20 s / 0.5 s"]
     runner["software/conformance_test_runner.py<br/>Hard-coded 0.5 s"]
