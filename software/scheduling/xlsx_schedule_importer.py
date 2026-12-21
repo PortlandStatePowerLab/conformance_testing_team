@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Convert the schedule-authoring XLSX workbook into the canonical CSV."""
+"""Convert the schedule-authoring XLSX workbook into the canonical CSV.
+
+Reads the workbook XML directly (no openpyxl) and validates the result with
+schedule_parser before replacing the output file.
+"""
 
 from __future__ import annotations
 
@@ -30,11 +34,13 @@ DOCUMENT_REL_NS = (
 )
 PACKAGE_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 
+
 class XlsxScheduleError(ValueError):
     """Raised when the authoring workbook cannot be converted safely."""
 
 
 def _column_index(cell_reference: str) -> int:
+    """Return the zero-based column of a cell reference such as ``C7``."""
     letters = "".join(character for character in cell_reference if character.isalpha())
     result = 0
     for character in letters.upper():
@@ -43,6 +49,7 @@ def _column_index(cell_reference: str) -> int:
 
 
 def _read_xml(archive: zipfile.ZipFile, member: str) -> ElementTree.Element:
+    """Parse one XML member of the workbook archive."""
     try:
         with archive.open(member) as handle:
             return ElementTree.parse(handle).getroot()
@@ -52,9 +59,8 @@ def _read_xml(archive: zipfile.ZipFile, member: str) -> ElementTree.Element:
         raise XlsxScheduleError(f"invalid workbook XML in '{member}'") from exc
 
 
-def _shared_strings(
-    archive: zipfile.ZipFile,
-) -> list[str]:
+def _shared_strings(archive: zipfile.ZipFile) -> list[str]:
+    """Return the workbook's shared-string table (empty if it has none)."""
     try:
         root = _read_xml(archive, "xl/sharedStrings.xml")
     except XlsxScheduleError:
@@ -66,6 +72,7 @@ def _shared_strings(
 
 
 def _worksheet_path(archive: zipfile.ZipFile, sheet_name: str) -> str:
+    """Resolve a sheet name to its worksheet XML path inside the archive."""
     workbook = _read_xml(archive, "xl/workbook.xml")
     relationships = _read_xml(archive, "xl/_rels/workbook.xml.rels")
     relationship_targets = {
@@ -89,10 +96,8 @@ def _worksheet_path(archive: zipfile.ZipFile, sheet_name: str) -> str:
     raise XlsxScheduleError(f"workbook must contain a sheet named '{sheet_name}'")
 
 
-def _cell_value(
-    cell: ElementTree.Element,
-    shared_strings: list[str],
-) -> str:
+def _cell_value(cell: ElementTree.Element, shared_strings: list[str]) -> str:
+    """Return a cell's displayed text for inline, shared, boolean or raw values."""
     cell_type = cell.attrib.get("t", "")
     if cell_type == "inlineStr":
         return "".join(
@@ -113,6 +118,7 @@ def _cell_value(
 
 
 def _read_rows(path: Path, sheet_name: str) -> list[list[str]]:
+    """Read the sheet's rows, keeping only the first len(SCHEDULE_COLUMNS) columns."""
     try:
         archive = zipfile.ZipFile(path)
     except (OSError, zipfile.BadZipFile) as exc:
@@ -132,6 +138,7 @@ def _read_rows(path: Path, sheet_name: str) -> list[list[str]]:
 
 
 def _plain_number(value: str) -> str:
+    """Render Excel numbers without a trailing ``.0``; leave other text alone."""
     stripped = value.strip()
     if not stripped:
         return ""
@@ -147,6 +154,7 @@ def _plain_number(value: str) -> str:
 
 
 def _elapsed_time(value: str) -> str:
+    """Convert an Excel day fraction to HH:MM:SS; pass through other text."""
     stripped = value.strip()
     if not stripped:
         return ""
@@ -164,17 +172,9 @@ def _elapsed_time(value: str) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
 
-def workbook_rows(
-    workbook_path: Path | str,
-    *,
-    sheet_name: str = MAIN_SHEET_NAME,
-) -> list[dict[str, str]]:
-    """Read active schedule rows and derive formula-backed metadata."""
-    path = Path(workbook_path)
-    rows = _read_rows(path, sheet_name)
-    if not rows:
-        raise XlsxScheduleError("schedule worksheet is empty")
-    headers = tuple(value.strip() for value in rows[0])
+def _check_headers(header_values: list[str]) -> None:
+    """Raise unless the worksheet's first row is exactly SCHEDULE_COLUMNS."""
+    headers = tuple(value.strip() for value in header_values)
     if headers != SCHEDULE_COLUMNS:
         raise XlsxScheduleError(
             "XLSX columns must exactly match: "
@@ -183,46 +183,61 @@ def workbook_rows(
             + ",".join(headers)
         )
 
+
+def _event_identity(action: str, occurrence: int) -> tuple[str, str]:
+    """Return the derived (event_id, event_type) for the Nth use of an action."""
+    if action == "end":
+        return "test_end", "test"
+    if action == "water_draw":
+        return f"water_draw_{occurrence}", "water_draw"
+    return f"{action}_{occurrence}", "cta"
+
+
+def _canonical_row(raw: dict[str, str], action: str, occurrence: int) -> dict[str, str]:
+    """Convert one worksheet row into a canonical CSV row."""
+    event_id, event_type = _event_identity(action, occurrence)
+    expected_states = EXPECTED_STATES_BY_ACTION.get(action, ())
+    return {
+        "enabled": raw["enabled"].strip(),
+        "event_id": event_id,
+        "time_after_start": _elapsed_time(raw["time_after_start"]),
+        "phase": raw["phase"].strip(),
+        "event_type": event_type,
+        "action": action,
+        "event_duration_minutes": _plain_number(raw["event_duration_minutes"]).lower(),
+        "advanced_value": _plain_number(raw["advanced_value"]),
+        "advanced_units": raw["advanced_units"].strip().lower(),
+        "expected_operational_states": "|".join(str(state) for state in expected_states),
+        "target_volume_gal": _plain_number(raw["target_volume_gal"]),
+        "expected_flow_gpm": _plain_number(raw["expected_flow_gpm"]),
+        "notes": raw["notes"].strip(),
+    }
+
+
+def workbook_rows(
+    workbook_path: Path | str,
+    *,
+    sheet_name: str = MAIN_SHEET_NAME,
+) -> list[dict[str, str]]:
+    """Read active schedule rows and derive formula-backed metadata.
+
+    Rows without an action are skipped; event_id, event_type and expected
+    operational states are derived from the action rather than read.
+    """
+    rows = _read_rows(Path(workbook_path), sheet_name)
+    if not rows:
+        raise XlsxScheduleError("schedule worksheet is empty")
+    _check_headers(rows[0])
+
     action_counts: Counter[str] = Counter()
     canonical_rows: list[dict[str, str]] = []
-    for source_row, values in enumerate(rows[1:], start=2):
+    for values in rows[1:]:
         raw = dict(zip(SCHEDULE_COLUMNS, values))
         action = raw["action"].strip().lower()
         if not action:
             continue
-
         action_counts[action] += 1
-        if action == "end":
-            event_id = "test_end"
-            event_type = "test"
-        elif action == "water_draw":
-            event_id = f"water_draw_{action_counts[action]}"
-            event_type = "water_draw"
-        else:
-            event_id = f"{action}_{action_counts[action]}"
-            event_type = "cta"
-
-        expected_states = EXPECTED_STATES_BY_ACTION.get(action, ())
-        row = {
-            "enabled": raw["enabled"].strip(),
-            "event_id": event_id,
-            "time_after_start": _elapsed_time(raw["time_after_start"]),
-            "phase": raw["phase"].strip(),
-            "event_type": event_type,
-            "action": action,
-            "event_duration_minutes": _plain_number(
-                raw["event_duration_minutes"]
-            ).lower(),
-            "advanced_value": _plain_number(raw["advanced_value"]),
-            "advanced_units": raw["advanced_units"].strip().lower(),
-            "expected_operational_states": "|".join(
-                str(state) for state in expected_states
-            ),
-            "target_volume_gal": _plain_number(raw["target_volume_gal"]),
-            "expected_flow_gpm": _plain_number(raw["expected_flow_gpm"]),
-            "notes": raw["notes"].strip(),
-        }
-        canonical_rows.append(row)
+        canonical_rows.append(_canonical_row(raw, action, action_counts[action]))
 
     if not canonical_rows:
         raise XlsxScheduleError("schedule worksheet contains no actions")
@@ -268,6 +283,7 @@ def import_xlsx_schedule(
 
 
 def main() -> int:
+    """Convert a workbook from the command line and print the CSV path."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workbook", type=Path)
     parser.add_argument("output_csv", type=Path)
