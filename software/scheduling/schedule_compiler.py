@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the human conformance schedule into CTA controller CSV files.
-
-Produces the machine CSV read by the CTA-2045 controller plus a readable
-preview CSV. Validation is delegated to schedule_parser; no hardware is used.
-"""
+"""Compile the human conformance schedule into CTA controller CSV files."""
 
 from __future__ import annotations
 
@@ -70,11 +66,6 @@ def _atomic_write_csv(
     *,
     comment_header: bool = False,
 ) -> None:
-    """Write rows to a temporary file, fsync it, then replace ``destination``.
-
-    With ``comment_header`` the header is written as a ``# a,b,c`` comment line,
-    the format the CTA controller expects.
-    """
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary_path: Path | None = None
     try:
@@ -88,10 +79,11 @@ def _atomic_write_csv(
             delete=False,
         ) as handle:
             temporary_path = Path(handle.name)
-            writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="raise")
             if comment_header:
                 handle.write("# " + ",".join(columns) + "\n")
+                writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="raise")
             else:
+                writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="raise")
                 writer.writeheader()
             writer.writerows(rows)
             handle.flush()
@@ -103,57 +95,10 @@ def _atomic_write_csv(
 
 
 def _scheduled_time(test_start: datetime, event: GeneratedCtaEvent) -> datetime:
-    """Return the UTC wall-clock time at which ``event`` is due."""
     return datetime.fromtimestamp(
         test_start.timestamp() + event.offset_seconds,
         tz=timezone.utc,
     )
-
-
-def _blank_if_none(value: object) -> object:
-    """CSV cells use an empty string for an absent value."""
-    return "" if value is None else value
-
-
-def _machine_row(event: GeneratedCtaEvent, scheduled: datetime) -> dict[str, object]:
-    """Build one controller CSV row (epoch time, command, argument, ...)."""
-    argument = (
-        event.advanced_duration_minutes
-        if event.advanced_duration_minutes is not None
-        else _blank_if_none(event.duration_byte)
-    )
-    return {
-        "time": int(scheduled.timestamp()),
-        "command": event.command_code,
-        "argument": argument,
-        "event_id": event.event_id,
-        "value": _blank_if_none(event.advanced_value),
-        "units": _blank_if_none(event.advanced_units),
-        "efficiency": _blank_if_none(event.advanced_efficiency),
-    }
-
-
-def _preview_row(event: GeneratedCtaEvent, scheduled: datetime) -> dict[str, object]:
-    """Build one human-readable preview row with Pacific scheduled time."""
-    return {
-        "event_id": event.event_id,
-        "scheduled_pacific": pacific_datetime(scheduled).isoformat(timespec="seconds"),
-        "offset_seconds": event.offset_seconds,
-        "action": event.action,
-        "command_code": event.command_code,
-        "duration_byte": _blank_if_none(event.duration_byte),
-        "requested_duration_seconds": _blank_if_none(event.requested_duration_seconds),
-        "represented_duration_seconds": _blank_if_none(event.represented_duration_seconds),
-        "advanced_duration_minutes": _blank_if_none(event.advanced_duration_minutes),
-        "advanced_value": _blank_if_none(event.advanced_value),
-        "advanced_units": _blank_if_none(event.advanced_units),
-        "advanced_efficiency": _blank_if_none(event.advanced_efficiency),
-        "expected_operational_states": "|".join(
-            str(state) for state in event.expected_operational_states
-        ),
-        "generated": str(event.generated).lower(),
-        "prerequisite_for": event.prerequisite_for or "",
-    }
 
 
 def compile_cta_schedule(
@@ -163,37 +108,95 @@ def compile_cta_schedule(
     controller_output: Path | str,
     preview_output: Path | str,
 ) -> list[GeneratedCtaEvent]:
-    """Validate and compile one master schedule without starting hardware.
-
-    Writes the controller CSV and a preview CSV and returns the CTA events.
-
-    Raises:
-        ValueError: if ``test_start`` is naive or has sub-second precision, or
-            the schedule is invalid (ScheduleValidationError).
-    """
+    """Validate and compile one master schedule without starting hardware."""
     if test_start.tzinfo is None or test_start.utcoffset() is None:
         raise ValueError("test_start must be timezone-aware")
     if test_start.microsecond:
         raise ValueError("test_start must use whole-second precision")
 
-    cta_events = generate_cta_events(load_schedule(master_schedule))
-    scheduled_times = [_scheduled_time(test_start, event) for event in cta_events]
+    events = load_schedule(master_schedule)
+    cta_events = generate_cta_events(events)
+
+    machine_rows: list[dict[str, object]] = []
+    preview_rows: list[dict[str, object]] = []
+    for event in cta_events:
+        scheduled = _scheduled_time(test_start, event)
+        machine_rows.append(
+            {
+                "time": int(scheduled.timestamp()),
+                "command": event.command_code,
+                "argument": (
+                    event.advanced_duration_minutes
+                    if event.advanced_duration_minutes is not None
+                    else ("" if event.duration_byte is None else event.duration_byte)
+                ),
+                "event_id": event.event_id,
+                "value": "" if event.advanced_value is None else event.advanced_value,
+                "units": "" if event.advanced_units is None else event.advanced_units,
+                "efficiency": (
+                    ""
+                    if event.advanced_efficiency is None
+                    else event.advanced_efficiency
+                ),
+            }
+        )
+        preview_rows.append(
+            {
+                "event_id": event.event_id,
+                "scheduled_pacific": pacific_datetime(scheduled).isoformat(
+                    timespec="seconds"
+                ),
+                "offset_seconds": event.offset_seconds,
+                "action": event.action,
+                "command_code": event.command_code,
+                "duration_byte": (
+                    "" if event.duration_byte is None else event.duration_byte
+                ),
+                "requested_duration_seconds": (
+                    ""
+                    if event.requested_duration_seconds is None
+                    else event.requested_duration_seconds
+                ),
+                "represented_duration_seconds": (
+                    ""
+                    if event.represented_duration_seconds is None
+                    else event.represented_duration_seconds
+                ),
+                "advanced_duration_minutes": (
+                    ""
+                    if event.advanced_duration_minutes is None
+                    else event.advanced_duration_minutes
+                ),
+                "advanced_value": (
+                    "" if event.advanced_value is None else event.advanced_value
+                ),
+                "advanced_units": (
+                    "" if event.advanced_units is None else event.advanced_units
+                ),
+                "advanced_efficiency": (
+                    ""
+                    if event.advanced_efficiency is None
+                    else event.advanced_efficiency
+                ),
+                "expected_operational_states": "|".join(
+                    str(state) for state in event.expected_operational_states
+                ),
+                "generated": str(event.generated).lower(),
+                "prerequisite_for": event.prerequisite_for or "",
+            }
+        )
+
     _atomic_write_csv(
         Path(controller_output),
         MACHINE_COLUMNS,
-        [_machine_row(event, at) for event, at in zip(cta_events, scheduled_times)],
+        machine_rows,
         comment_header=True,
     )
-    _atomic_write_csv(
-        Path(preview_output),
-        PREVIEW_COLUMNS,
-        [_preview_row(event, at) for event, at in zip(cta_events, scheduled_times)],
-    )
+    _atomic_write_csv(Path(preview_output), PREVIEW_COLUMNS, preview_rows)
     return cta_events
 
 
 def main() -> int:
-    """Compile a schedule from the command line and print the output paths."""
     software_directory = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
