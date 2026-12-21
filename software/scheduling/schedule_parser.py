@@ -341,6 +341,9 @@ def _parse_row(row: dict[str, str], row_number: int) -> ScheduleEvent:
     event_id = row["event_id"].strip()
     if not event_id:
         raise ValueError("event_id is required")
+    # The controller reads one line per event and splits it on literal commas.
+    if event_type == "cta" and any(char in row["event_id"] for char in ',"\r\n'):
+        raise ValueError("CTA event_id cannot contain commas, double quotes, or line breaks")
 
     return ScheduleEvent(
         enabled=_parse_bool(row["enabled"]),

@@ -52,6 +52,7 @@
     #run-status.failed { border-left-color: #cf222e; }
     #run-status.completed { border-left-color: #238636; }
     #run-status.stopped { border-left-color: #d97706; }
+    #recording-warning { color: #78350f; background: #fef3c7; padding: .5rem; margin-top: .5rem; }
     .run-status-layout { display: flex; align-items: start; gap: 1rem; }
     .run-status-main { flex: 1; min-width: 0; }
     .run-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
@@ -123,6 +124,7 @@
         <strong id="run-heading">No active test.</strong>
         <div id="run-step" class="muted"></div>
         <div id="run-details" class="muted"></div>
+        <div id="recording-warning" role="alert" hidden></div>
       </div>
       <div class="run-actions">
         <button id="refresh-run" type="button">Refresh status</button>
@@ -238,6 +240,7 @@ const runStatus = document.querySelector("#run-status");
 const runHeading = document.querySelector("#run-heading");
 const runStep = document.querySelector("#run-step");
 const runDetails = document.querySelector("#run-details");
+const recordingWarning = document.querySelector("#recording-warning");
 const refreshRunButton = document.querySelector("#refresh-run");
 let validatedSignature = null;
 let validatedSummary = null;
@@ -709,6 +712,9 @@ function renderRun(run) {
   activeRun = run;
   if (!run) { runStatus.hidden = true; updateWorkflowState(); return; }
   runStatus.hidden = false;
+  const warningText = run.recording_warning || "";
+  if (recordingWarning.textContent !== warningText) recordingWarning.textContent = warningText;
+  recordingWarning.hidden = !warningText;
   runStatus.className = `status ${run.state || ""}`;
   const stateLabel = String(run.state || "unknown").replaceAll("_", " ").toUpperCase();
   runHeading.textContent = `${run.stale ? "STATUS STALE — " : ""}${stateLabel} — ${run.schedule || run.run_id || "test"}`;

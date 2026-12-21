@@ -23,15 +23,22 @@ You should now see the conformance test schedule open and ready to use
 * The schedule-gui python script times out after 168 hours (7 days) of no post or get requests so that the service ends in case someone forgets about the tmux or python script running
 
 
-## Check serial trace coverage
+## Serial recording warnings
+
+If the controller reports a recording failure, the GUI shows **Serial
+frame recording incomplete** with the reason through the end of the run.
+The runner continues the schedule and preserves command outcomes and
+pass/fail decisions. The workbook records the warning on **Communication
+Health**. The runner uses `serial_recording_failed` events and checks
+new controller log output as a fallback, including at shutdown.
 
 Before relying on `cta_serial_frames.csv`, check the run's `cta_controller.log`
 for "Cannot start serial frame recording", "Serial frame recording failed"
 or "Serial frame recording stopped". Check that the trace covers the expected
 final exchanges. A trace can end early with consecutive sequence numbers.
-The live command status and report communication summary do not currently
-flag these recorder failures. If storage itself failed, logs may also be
-incomplete.
+If storage itself fails, both warning sources and the GUI status file
+may be unavailable. Workbook generation still requires its usual source
+files. A missing warning alone cannot establish trace completeness.
 
 ## Scheduled CTA command status
 
@@ -68,6 +75,11 @@ Select the action and enter the user-controlled schedule values in the main
 worksheet. Python derives `event_id`, `event_type`, and expected operational
 states from the action instead of relying on Excel to calculate formulas.
 `phase` is optional descriptive information.
+
+For hand-edited CSV schedules, use unique CTA event IDs such as `shed_1`.
+The controller splits each line at commas. Validation rejects CTA IDs
+containing commas, double quotes or line breaks before writing the controller
+schedule or preview. The error identifies the schedule row to correct.
 
 For Basic DR commands, `event_duration_minutes` accepts a whole number from
 1 through 2150, or `max`. The compiler rounds a numeric duration up to the
@@ -272,8 +284,23 @@ orchestrator events, process logs, and a human-readable
 `conformance_test_report.xlsx` workbook. The workbook is generated when the run
 closes and contains Event Timeline, Device Information, Master Schedule, and
 Commodity Summary sheets. The detailed source CSV files remain unchanged.
+The last Event Timeline column carries the event ID when available. Use it
+to match scheduled actions and delayed Advanced Load Up checks to the Master
+Schedule. The Communication Health sheet shows interrupted dispatches as
+`dispatch_unconfirmed` because execution is uncertain. It lists the delayed
+GET separately from the SET, including successful replies, errors and missing
+outcomes after a recorded GET attempt. A successful GET confirms a reply
+and does not establish a physical heating response. These entries do not
+change the test verdict or trigger another command.
 The timeline retains the existing approximately 30-second operational-state
 readings; commodity records remain on their one-minute cadence.
+
+The operational-state verification plot matches scheduled command outcomes
+to the enabled master schedule by event ID and action. Each completion starts
+its own phase, even for consecutive identical commands. The grace period
+starts at completion. A delayed Advanced Load Up check cannot replace the
+original SET outcome. Older recordings without identified outcomes use
+acknowledgements and action order, which can merge consecutive commands.
 
 The `saved_data/conformance_runs/` directory is its own Git repository. After
 final reports and plots are generated, a hardware run commits only its

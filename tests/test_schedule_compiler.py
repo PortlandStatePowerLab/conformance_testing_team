@@ -8,6 +8,7 @@ from software.scheduling.schedule_compiler import compile_cta_schedule, parse_te
 from software.scheduling.schedule_parser import (
     EXTENDED_SCHEDULE_COLUMNS,
     SCHEDULE_COLUMNS,
+    ScheduleValidationError,
     load_schedule,
 )
 
@@ -17,6 +18,30 @@ MASTER_SCHEDULE = REPOSITORY_ROOT / "software" / "schedules" / "conformance_test
 
 
 class ScheduleCompilerTests(unittest.TestCase):
+    def test_unsupported_cta_ids_leave_controller_and_preview_files_untouched(self):
+        with MASTER_SCHEDULE.open(encoding="utf-8-sig", newline="") as source:
+            rows = list(csv.DictReader(source))
+        with tempfile.TemporaryDirectory() as tmp:
+            master = Path(tmp) / "master.csv"
+            machine = Path(tmp) / "schedule.csv"
+            preview = Path(tmp) / "preview.csv"
+            for output in (machine, preview):
+                output.write_bytes(b"previous schedule\n")
+            for event_id in ("load,1", 'load"1', "load\n1", "load\r1", "load\r\n1", "load1\n"):
+                with self.subTest(event_id=event_id):
+                    rows[0]["event_id"] = event_id
+                    with master.open("w", encoding="utf-8", newline="") as handle:
+                        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+                        writer.writeheader()
+                        writer.writerows(rows)
+                    with self.assertRaisesRegex(ScheduleValidationError, "row 2: CTA event_id cannot contain"):
+                        compile_cta_schedule(
+                            master, test_start=datetime(2026, 7, 22, tzinfo=timezone.utc),
+                            controller_output=machine, preview_output=preview,
+                        )
+                    for output in (machine, preview):
+                        self.assertEqual(output.read_bytes(), b"previous schedule\n")
+
     def test_test_start_requires_timezone(self):
         with self.assertRaisesRegex(ValueError, "UTC offset"):
             parse_test_start("2026-07-22T12:00:00")

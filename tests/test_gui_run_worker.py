@@ -9,6 +9,28 @@ from software.gui.gui_run_worker import run
 
 
 class GuiRunWorkerTests(unittest.TestCase):
+    def test_completed_run_retains_recording_warning(self):
+        repository = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "status.json").write_text("{}")
+            warning = "Serial frame recording incomplete (trace write failed)."
+            (root / "runner_stage.json").write_text(json.dumps({
+                "state": "generating_outputs", "recording_warning": warning,
+            }))
+            process = Mock(pid=123, returncode=0)
+            process.poll.return_value = 0
+            args = argparse.Namespace(
+                run_directory=root, repository_root=repository,
+                schedule=repository / "software/gui/gui_schedules/FHR-GE.csv",
+                result_name="FHR-GE", water=True,
+            )
+            with patch("software.gui.gui_run_worker.subprocess.Popen", return_value=process):
+                self.assertEqual(run(args), 0)
+            status = json.loads((root / "status.json").read_text())
+            self.assertEqual(status["state"], "completed")
+            self.assertEqual(status["recording_warning"], warning)
+
     def test_early_failure_replaces_running_message_with_runner_diagnostic(self):
         repository = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as directory:

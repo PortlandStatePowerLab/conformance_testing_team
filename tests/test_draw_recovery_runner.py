@@ -14,7 +14,7 @@ from software.scheduling.schedule_parser import load_schedule
 
 
 class RecoveryRunnerTests(unittest.TestCase):
-    def simulate(self, heats, command_result=None):
+    def simulate(self, heats, command_result=None, trace_failure=None):
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
             root = Path(directory)
             source = root / "schedule.csv"
@@ -45,8 +45,14 @@ class RecoveryRunnerTests(unittest.TestCase):
                     raise AssertionError("Runner did not finish")
 
             def updates():
+                if trace_failure == "shutdown" and monitor.process.stdin.write.called:
+                    return [runner.CtaLogUpdate("serial_recording_failed", "", "serial_frames", "write_failed", None)]
                 state = 1 if heats and 180 <= clock[0] < 300 else 0
                 readings = [runner.CtaLogUpdate("operational_state", "", "", "ok", state)]
+                if trace_failure == "queue_full" and not launched:
+                    readings.append(runner.CtaLogUpdate(
+                        "serial_recording_failed", "", "serial_frames", trace_failure, None
+                    ))
                 if command_result and len(launched) == 1 and clock[0] - launched[0][1] == 60:
                     readings.append(runner.CtaLogUpdate(
                         "command_completed", original[0].event_id, "load_up", command_result, None
@@ -89,6 +95,24 @@ class RecoveryRunnerTests(unittest.TestCase):
             logger = mock("RunEventLogger").return_value
             runner.run_hardware_test(args, events, canonical_schedule=source)
             return launched, clock[0], logger.record.call_args_list, stages.call_args_list
+
+    def test_recording_error_during_shutdown_reaches_final_stage(self):
+        _, _, calls, stages = self.simulate(False, trace_failure="shutdown")
+        self.assertTrue(any(call.args[:2] == ("run_finished", "completed") for call in calls))
+        self.assertNotIn("recording_warning", stages[0].kwargs)
+        self.assertIn("trace write failed", stages[-1].kwargs["recording_warning"])
+
+    def test_trace_warning_persists_without_changing_successful_run(self):
+        baseline = self.simulate(True, command_result="ok")
+        launched, finished, calls, stages = self.simulate(True, command_result="ok", trace_failure="queue_full")
+        self.assertEqual((launched, finished), baseline[:2])
+        self.assertTrue(any(call.args[:2] == ("run_finished", "completed") for call in calls))
+        first = next(i for i, stage in enumerate(stages) if "recording_warning" in stage.kwargs)
+        self.assertEqual(stages[first].args[0], "running")
+        self.assertEqual(stages[-1].args[0], "generating_outputs")
+        for stage in stages[first:]:
+            self.assertIn("recording queue full", stage.kwargs["recording_warning"])
+        self.assertTrue(any(stage.kwargs.get("cta_status") == "Load Up acknowledged" for stage in stages))
 
     def test_no_heating_skips_next_volume_and_ends_after_observation(self):
         launched, finished, calls, _ = self.simulate(False)

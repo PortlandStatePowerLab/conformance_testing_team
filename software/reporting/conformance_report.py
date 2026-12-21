@@ -37,6 +37,7 @@ TIMELINE_COLUMNS = (
     "cold_temp_f",
     "ambient_temp_c",
     "ambient_temp_f",
+    "event_id",
 )
 POWER_COLUMNS = (
     "voltage_rms",
@@ -67,19 +68,30 @@ HEALTH_EVENTS = {
     "communication_established", "communication_degraded", "communication_lost",
     "communication_restored", "response_missing", "response_restored",
     "protocol_reset", "serial_recovery", "rediscovery_started", "rediscovery_completed",
-    "communication_summary", "session_reset",
+    "communication_summary", "session_reset", "serial_recording_failed",
 }
 HEALTH_COLUMNS = (
     "category", "status", "first_observed_pacific", "last_observed_pacific",
     "elapsed_s", "silence_s", "failures", "first_signal", "return_signal",
     "serial_status", "reopen_attempts", "protocol_reset", "event_id", "command", "result",
 )
-CTA_COMMAND_EVENTS = {"command_sent", "command_completed"}
+CTA_COMMAND_EVENTS = {"command_sent", "command_completed", "schedule_interrupted"}
 ORCHESTRATOR_WATER_EVENTS = {"water_draw_started", "water_draw_completed"}
 
 SPREADSHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 RELATIONSHIP_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PACKAGE_RELATIONSHIP_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+
+
+def _is_load_up_verification(row: dict[str, str]) -> bool:
+    if row.get("command") != "get_advanced_load_up":
+        return False
+    # The scheduler catches exceptions outside the delayed readback handler.
+    if row.get("source") == "schedule":
+        return row.get("event") in {"command_exception", "schedule_interrupted"}
+    return row.get("source") == "automatic_delayed_readback" and row.get("event") in {
+        "verification_sent", "verification_completed",
+    }
 
 
 def _read_csv(path: Path, *, required: bool = True) -> list[dict[str, str]]:
@@ -133,7 +145,7 @@ def _cta_timeline_rows(path: Path) -> list[dict[str, Any]]:
         )
         if not (
             event in CTA_LIFECYCLE_EVENTS or event in HEALTH_EVENTS
-            or event in CTA_COMMAND_EVENTS
+            or event in CTA_COMMAND_EVENTS or _is_load_up_verification(source)
             or event == "operational_state"
             or failure
         ):
@@ -146,6 +158,7 @@ def _cta_timeline_rows(path: Path) -> list[dict[str, Any]]:
                     "operational_state_name", ""
                 ),
                 "event": event,
+                "event_id": source.get("event_id", ""),
                 "command": source.get("command", ""),
                 "result": source.get("result", ""),
             }
@@ -159,6 +172,55 @@ def _health_seconds(details: dict[str, str], key: str) -> float | str:
     return int(value) / 1000 if value.isdecimal() and len(value) <= 18 else ""
 
 
+class RecordingWarning:
+    """Keep the first trace failure, including diagnostics from older controllers."""
+
+    reasons = {
+        "open_failed": (b"Cannot start serial frame recording:", "could not open the trace"),
+        "write_failed": (b"Serial frame recording failed at sequence ", "trace write failed"),
+        "queue_full": (b"Serial frame recording stopped: write queue full", "recording queue full"),
+    }
+
+    def __init__(self, directory: Path):
+        self.path = directory / "cta_controller.log"
+        self.offset = 0
+        self.reason = ""
+        self.message = ""
+
+    def record(self, reason: str) -> bool:
+        if self.message:
+            return False
+        self.reason = reason
+        detail = self.reasons.get(reason, (b"", "recorder stopped"))[1]
+        self.message = f"Serial frame recording incomplete ({detail})."
+        return True
+
+    def check_log(self) -> bool:
+        if self.message:
+            return False
+        try:
+            size = self.path.stat().st_size
+            if size == self.offset:
+                return False
+            if size < self.offset:
+                self.offset = 0
+            with self.path.open("rb") as log:
+                # Recheck a short overlap for diagnostics split across writes.
+                overlap = max(len(marker) for marker, _ in self.reasons.values())
+                log.seek(max(0, self.offset - overlap))
+                previous = b""
+                while chunk := log.read(65536):
+                    data = previous + chunk
+                    for reason, (marker, _) in self.reasons.items():
+                        if marker in data:
+                            return self.record(reason)
+                    previous = data[-overlap:]
+                self.offset = log.tell()
+        except OSError:
+            pass
+        return False
+
+
 def build_communication_summary(path: Path | str) -> list[dict[str, Any]]:
     """Keep link warnings separate from missing replies and command outcomes.
 
@@ -169,31 +231,48 @@ def build_communication_summary(path: Path | str) -> list[dict[str, Any]]:
     active: dict[str, dict[str, Any]] = {}
     pending: dict[tuple[str, str], dict[str, Any]] = {}
     monitored = False
+    recording = RecordingWarning(Path(path).parent)
     for source in _read_csv(Path(path)):
         event = source.get("event", "")
         timestamp = source.get("timestamp_pacific", "")
         result = source.get("result", "")
+        if event == "serial_recording_failed":
+            if recording.record(result):
+                rows.append(dict(category="Serial recording", status=recording.message,
+                                 first_observed_pacific=timestamp, result=result))
+            continue
         if event in {"controller_started", "communication_started", "session_reset", "controller_stopped"}:
             active.clear()
             pending.clear()
             continue
-        if source.get("source") == "schedule":
+        verification = _is_load_up_verification(source)
+        if verification or source.get("source") == "schedule":
             key = (source.get("event_id", ""), source.get("command", ""))
-            if event in {"command_sent", "query_sent"}:
-                action = dict(category="Scheduled action", status="No outcome recorded",
+            category = "Advanced Load Up verification" if verification else "Scheduled action"
+            if verification or event == "schedule_interrupted":
+                monitored = True
+            if event == "schedule_interrupted":
+                action = pending.pop(key, None)
+                if action is None:
+                    action = dict(category=category, event_id=key[0], command=key[1],
+                                  first_observed_pacific=timestamp)
+                    rows.append(action)
+                action.update(status="Dispatch unconfirmed", last_observed_pacific=timestamp, result=result)
+            elif event in {"command_sent", "query_sent", "verification_sent"}:
+                action = dict(category=category, status="No outcome recorded",
                               first_observed_pacific=timestamp, event_id=key[0], command=key[1])
                 action["overlap"] = bool(active)
                 pending[key] = action
                 rows.append(action)
             elif event in {"command_completed", "command_exception", "command_rejected",
-                           "query_completed", "query_exception"}:
+                           "query_completed", "query_exception", "verification_completed"}:
                 action = pending.pop(key, None)
                 if action is None:
-                    action = dict(category="Scheduled action", event_id=key[0], command=key[1])
+                    action = dict(category=category, event_id=key[0], command=key[1])
                     rows.append(action)
                 action.update(status="Recorded outcome", last_observed_pacific=timestamp, result=result)
                 # Keep failures even when a command completion precedes the warning.
-                if result in {"ok", "success"} and not active and not action.get("overlap"):
+                if not verification and result in {"ok", "success"} and not active and not action.get("overlap"):
                     action["omit"] = True
             continue
         if event not in HEALTH_EVENTS:
@@ -240,7 +319,9 @@ def build_communication_summary(path: Path | str) -> list[dict[str, Any]]:
         if event == "communication_summary" and result == "no_contact":
             rows.append(dict(category="Session", status="No contact observed",
                              last_observed_pacific=timestamp, silence_s=_health_seconds(details, "silence_ms")))
-    if not monitored:
+    if recording.check_log():
+        rows.append(dict(category="Serial recording", status=recording.message, result=recording.reason))
+    if not monitored and not recording.message:
         return []
     visible = [{key: value for key, value in row.items() if key in HEALTH_COLUMNS}
                for row in rows if not row.get("omit")]
@@ -294,6 +375,7 @@ def _water_event_rows(path: Path) -> list[dict[str, Any]]:
             {
                 "event": event,
                 "command": source.get("event_id", ""),
+                "event_id": source.get("event_id", ""),
                 "result": source.get("status", ""),
             }
         )

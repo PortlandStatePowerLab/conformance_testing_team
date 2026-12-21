@@ -7,6 +7,7 @@ from xml.etree import ElementTree
 
 from software.reporting.conformance_report import (
     REPORT_FILENAME,
+    RecordingWarning,
     SPREADSHEET_NS,
     build_commodity_summary,
     build_communication_summary,
@@ -190,6 +191,91 @@ class ConformanceReportTests(unittest.TestCase):
             self.assertEqual(during["result"], "ok")
             self.assertEqual(warning["status"], "Restored")
             self.assertEqual(unfinished["status"], "No outcome recorded")
+
+    def test_workbook_preserves_interruption_and_failed_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            self.create_run(directory)
+            path = directory / "cta_events.csv"
+            events = [
+                ("shed1", "schedule_interrupted", "schedule", "shed", "dispatch_unconfirmed"),
+                ("alu1", "command_sent", "schedule", "advanced_load_up", "pending"),
+                ("alu1", "command_completed", "schedule", "advanced_load_up", "ok"),
+                ("alu1", "verification_sent", "automatic_delayed_readback", "get_advanced_load_up", "pending"),
+                ("alu1", "verification_completed", "automatic_delayed_readback", "get_advanced_load_up", "bad_value"),
+                ("bit6", "verification_completed", "capability_readback", "device_information", "match"),
+            ]
+            write_csv(path, ["timestamp_pacific", "event_id", "event", "source", "command", "result"],
+                      [[f"2026-08-03T10:00:0{i}-07:00", *row] for i, row in enumerate(events)])
+            timeline = [row for row in build_timeline(directory) if row["event_id"] in {"alu1", "shed1", "bit6"}]
+            self.assertEqual([(r["event"], r["result"]) for r in timeline],
+                             [(e[1], e[4]) for e in events[:-1]])
+            interrupted, verification = build_communication_summary(path)
+            self.assertEqual(interrupted["status"], "Dispatch unconfirmed")
+            self.assertEqual(verification["category"], "Advanced Load Up verification")
+            self.assertEqual(verification["result"], "bad_value")
+            with zipfile.ZipFile(generate_conformance_report(directory)) as archive:
+                for n in (1, 5):
+                    sheet = archive.read(f"xl/worksheets/sheet{n}.xml")
+                    for token in (b"shed1", b"alu1", b"dispatch_unconfirmed", b"bad_value"):
+                        self.assertIn(token, sheet)
+                    self.assertNotIn(b"bit6", sheet)
+
+    def test_verification_outcomes_use_the_get_event_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cta_events.csv"
+            readback = "automatic_delayed_readback"
+            get = "get_advanced_load_up"
+            write_csv(path, ["event_id", "event", "source", "command", "result"], [
+                ["one", "verification_sent", readback, get, "pending"],
+                ["two", "verification_sent", readback, get, "pending"],
+                ["two", "verification_completed", readback, get, "ok"],
+                ["one", "command_exception", "schedule", get, "error"],
+                ["three", "verification_sent", readback, get, "pending"],
+                ["four", "schedule_interrupted", "schedule", get, "dispatch_unconfirmed"],
+            ])
+            rows = build_communication_summary(path)
+            self.assertEqual([(r["event_id"], r.get("result")) for r in rows],
+                             [("one", "error"), ("two", "ok"), ("three", None),
+                              ("four", "dispatch_unconfirmed")])
+            self.assertEqual(rows[2]["status"], "No outcome recorded")
+            self.assertTrue(all(r["category"] == "Advanced Load Up verification" for r in rows))
+
+    def test_recording_warning_in_workbook_once_even_without_link_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            self.create_run(directory)
+            path = directory / "cta_events.csv"
+            write_csv(path, ["timestamp_pacific", "event", "result"], [
+                ["2026-12-19T12:00:00-08:00", "serial_recording_failed", "write_failed"],
+                ["2026-12-19T12:01:00-08:00", "controller_stopped", "stopped"],
+            ])
+            (directory / "cta_controller.log").write_text("Serial frame recording failed at sequence 2: private/path\n")
+            warning, = build_communication_summary(path)
+            self.assertEqual(warning["first_observed_pacific"], "2026-12-19T12:00:00-08:00")
+            with zipfile.ZipFile(generate_conformance_report(directory)) as archive:
+                sheet = archive.read("xl/worksheets/sheet5.xml")
+                self.assertEqual(sheet.count(b"Serial frame recording incomplete"), 1)
+                self.assertIn(b"write_failed", sheet)
+                self.assertNotIn(b"private/path", sheet)
+
+    def test_recording_log_fallback_without_failure_event(self):
+        for reason, (marker, _) in RecordingWarning.reasons.items():
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                warning = RecordingWarning(directory)
+                self.assertFalse(warning.check_log())
+                warning.path.write_bytes(b"x" * 65530 + marker[:8])
+                self.assertFalse(warning.check_log())
+                with warning.path.open("ab") as log:
+                    log.write(marker[8:] + b"123\n")
+                self.assertTrue(warning.check_log())
+                self.assertFalse(warning.check_log())
+                # The workbook still requires an event file for its timeline.
+                write_csv(directory / "cta_events.csv", ["event", "result"], [["controller_started", "started"]])
+                row, = build_communication_summary(directory / "cta_events.csv")
+                self.assertEqual(row["result"], reason)
+                self.assertEqual(row["status"], warning.message)
 
     def test_report_contains_four_named_sheets(self):
         with tempfile.TemporaryDirectory() as temporary:

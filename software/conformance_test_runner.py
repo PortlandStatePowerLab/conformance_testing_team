@@ -24,7 +24,7 @@ if __package__ in (None, ""):
 
 try:
     from software.cta.cta_operational_states import CUT_IN_STATES_BY_ACTION
-    from software.reporting.conformance_report import generate_conformance_report
+    from software.reporting.conformance_report import RecordingWarning, generate_conformance_report
     from .scheduling.schedule_compiler import compile_cta_schedule
     from .scheduling.schedule_parser import (
         CUT_IN_RECOVERY_TIMEOUT_SECONDS,
@@ -38,7 +38,7 @@ try:
     from .scheduling.xlsx_schedule_importer import import_xlsx_schedule
 except ImportError:
     from software.cta.cta_operational_states import CUT_IN_STATES_BY_ACTION
-    from software.reporting.conformance_report import generate_conformance_report
+    from software.reporting.conformance_report import RecordingWarning, generate_conformance_report
     from software.scheduling.schedule_compiler import compile_cta_schedule
     from software.scheduling.schedule_parser import (
         CUT_IN_RECOVERY_TIMEOUT_SECONDS,
@@ -1072,7 +1072,14 @@ def run_hardware_test(
         args.run_id,
         args.master_schedule,
     )
-    _write_gui_stage(
+    recording = RecordingWarning(run_directory)
+
+    def publish_stage(state: str, message: str, **details: Any) -> None:
+        if recording.message:
+            details["recording_warning"] = recording.message
+        _write_gui_stage(state, message, **details)
+
+    publish_stage(
         "running",
         "Preparing test hardware.",
         result_directory=str(run_directory),
@@ -1107,6 +1114,7 @@ def run_hardware_test(
     logger = RunEventLogger(run_directory / "orchestrator_events.csv", start_monotonic)
     power: ManagedProcess | None = None
     controller: ManagedProcess | None = None
+    cta_event_reader = CtaEventReader(run_directory / "cta_events.csv")
     active_draw: ManagedProcess | None = None
     progress: ProgressReporter | None = None
     last_elapsed = -args.prestart_seconds
@@ -1248,7 +1256,7 @@ def run_hardware_test(
             if water_message is not None:
                 water_status = water_message
             running_details.update(details)
-            _write_gui_stage(
+            publish_stage(
                 "running", water_status or ("" if cta_status else "Hardware test is running."),
                 cta_status=cta_status,
                 result_directory=str(run_directory),
@@ -1263,7 +1271,6 @@ def run_hardware_test(
             if test_end.dependent_end else None
         )
         progress = ProgressReporter(events)
-        cta_event_reader = CtaEventReader(run_directory / "cta_events.csv")
         cta_command_results: dict[str, str] = {}
         cut_in_tracker: CutInStateTracker | None = None
         cut_in_event: ScheduleEvent | None = None
@@ -1336,7 +1343,13 @@ def run_hardware_test(
                 else:
                     publish_running("Cut-in draw waiting for CTA acknowledgment")
 
+            if recording.check_log():
+                publish_running()
             for update in cta_event_reader.read_new():
+                if update.event == "serial_recording_failed":
+                    if recording.record(update.result):
+                        publish_running()
+                    continue
                 command_label = cta_labels.get(update.event_id)
                 if command_label:
                     if update.event == "command_sent":
@@ -1670,7 +1683,7 @@ def run_hardware_test(
         )
         raise
     finally:
-        _write_gui_stage(
+        publish_stage(
             "finalizing",
             (
                 "Stop requested; returning hardware to normal and closing logs."
@@ -1735,21 +1748,32 @@ def run_hardware_test(
 
         logger.record("run_finished", outcome)
         logger.close()
+        # The recorder can fail while draining the last frames at shutdown.
+        recording.check_log()
+        if not recording.message and controller is not None:
+            try:
+                for update in cta_event_reader.read_new():
+                    if update.event == "serial_recording_failed":
+                        recording.record(update.result)
+                        break
+            except (OSError, UnicodeError, csv.Error):
+                # A diagnostic read must not change the completed test outcome.
+                pass
         if outcome == "interrupted":
-            _write_gui_stage(
+            publish_stage(
                 "stopped",
                 "Test stopped safely; plots and automatic publishing were skipped.",
                 result_directory=str(run_directory),
             )
         else:
-            _write_gui_stage(
+            publish_stage(
                 "generating_outputs",
                 "Hardware shutdown complete; generating the report and PNG files.",
                 result_directory=str(run_directory),
             )
             generate_final_outputs(run_directory)
             if not args.no_publish_results:
-                _write_gui_stage(
+                publish_stage(
                     "publishing_results",
                     "Reports generated; publishing this run to GitHub.",
                     result_directory=str(run_directory),
@@ -1759,7 +1783,7 @@ def run_hardware_test(
                     args.test_name or safe_identifier(args.master_schedule.stem),
                 )
             if outcome == "failed":
-                _write_gui_stage(
+                publish_stage(
                     "failed",
                     "Test failed.",
                     error=failure_error,

@@ -63,6 +63,76 @@ class StateVerificationPlotTests(unittest.TestCase):
                 datetime(2026, 8, 17, 16, 10),
             )
 
+    def test_repeated_shed_uses_each_completion_and_its_own_expected_states(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            write_csv(directory / "master_schedule.csv",
+                      ["enabled", "event_id", "action", "expected_operational_states"], [
+                          ["TRUE", "skipped", "shed", "0"],
+                          ["TRUE", "first", "shed", "2"],
+                          ["TRUE", "second", "shed", "4"],
+                          ["TRUE", "third", "shed", "4"],
+                      ])
+            rows = [
+                ("schedule_interrupted", "shed", "dispatch_unconfirmed", "skipped", "schedule", ""),
+                ("application_ack", "shed", "ack", "", "device_response", ""),
+                ("command_completed", "shed", "ok", "first", "schedule", ""),
+                ("operational_state", "query_operational_state", "received", "", "device_response", "2"),
+                ("command_completed", "shed", "ok", "unknown", "schedule", ""),
+                ("command_completed", "load_up", "ok", "second", "schedule", ""),
+                ("application_ack", "shed", "ack", "", "device_response", ""),
+                ("command_completed", "shed", "ok", "second", "schedule", ""),
+                ("operational_state", "query_operational_state", "received", "", "device_response", "4"),
+                ("command_completed", "shed", "ok", "third", "schedule", ""),
+                ("operational_state", "query_operational_state", "received", "", "device_response", "4"),
+                ("command_completed", "run_normal", "ok", "", "shutdown", ""),
+            ]
+            write_csv(directory / "cta_events.csv",
+                      ["timestamp_pacific", "event", "command", "result", "event_id", "source", "operational_state"],
+                      [[f"2026-08-17T15:{i:02d}:00-07:00", *r] for i, r in enumerate(rows)])
+            data = load_verification_data(directory)
+            self.assertEqual([(p.event_id, p.timestamp.minute, p.expected_states) for p in data.phases],
+                             [("first", 2, {2}), ("second", 7, {4}), ("third", 9, {4})])
+            self.assertEqual([verification_status(r, data.phases) for r in data.reports], ["Pass"] * 3)
+            self.assertEqual(data.verification_end, datetime(2026, 8, 17, 15, 11))
+            figure, _ = plot_state_verification(directory)
+            self.assertEqual(sum(t.get_text() == "Shed" for t in figure.axes[0].texts), 3)
+
+    def test_identified_rejection_overrides_ack_and_ignores_delayed_get(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            self.create_run(directory)
+            write_csv(directory / "cta_events.csv",
+                      ["timestamp_pacific", "event", "command", "result", "event_id", "source", "operational_state"], [
+                ["2026-08-17T15:00:00-07:00", "intermediate_response", "advanced_load_up", "success", "", "device_response", ""],
+                ["2026-08-17T15:00:01-07:00", "command_completed", "advanced_load_up", "bad_value", "alu_1", "schedule", ""],
+                ["2026-08-17T15:00:02-07:00", "verification_completed", "get_advanced_load_up", "ok", "alu_1", "automatic_delayed_readback", ""],
+                ["2026-08-17T15:00:03-07:00", "operational_state", "query_operational_state", "received", "", "device_response", "3"],
+            ])
+            data = load_verification_data(directory)
+            phase, = data.phases
+            self.assertEqual((phase.event_id, phase.result), ("alu_1", "bad_value"))
+            self.assertEqual(verification_status(data.reports[0], data.phases), "Fail")
+
+    def test_completion_starts_grace_and_repeated_rejection_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            write_csv(directory / "master_schedule.csv",
+                      ["enabled", "event_id", "action", "expected_operational_states"],
+                      [["TRUE", "one", "shed", "2"], ["TRUE", "two", "shed", "4"]])
+            write_csv(directory / "cta_events.csv",
+                      ["timestamp_pacific", "event", "command", "result", "event_id", "operational_state"], [
+                ["2026-08-17T15:00:00-07:00", "operational_state", "query_operational_state", "received", "", "0"],
+                ["2026-08-17T15:00:30-07:00", "command_completed", "shed", "ok", "one", ""],
+                ["2026-08-17T15:01:20-07:00", "operational_state", "query_operational_state", "received", "", "0"],
+                ["2026-08-17T15:02:00-07:00", "command_completed", "shed", "application_nak", "two", ""],
+                ["2026-08-17T15:02:01-07:00", "operational_state", "query_operational_state", "received", "", "4"],
+                ["2026-08-17T15:03:00-07:00", "operational_state", "query_operational_state", "received", "", "4"],
+            ])
+            figure, _ = plot_state_verification(directory)
+            labels = [t.get_text().replace("\n", " ") for t in figure.axes[2].texts]
+            self.assertEqual(labels, ["No expectation", "Grace", "Fail"])
+
     def test_grace_pass_and_fail(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
