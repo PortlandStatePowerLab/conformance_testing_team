@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from software import conformance_test_runner as runner
+from software.cta.cta_event_log import CtaLogUpdate
 from software.runtime.first_cut_out_release import CUT_OUT_DEBOUNCE_SECONDS
 from software.runtime.power_csv_reader import PowerReading
 from software.scheduling.schedule_parser import load_schedule
@@ -76,9 +77,9 @@ class FhrReleaseRunnerTests(unittest.TestCase):
                     state = state_at(clock[0])
                 else:
                     state = 1 if 100 <= clock[0] < COMPRESSOR_OFF_AT else 0
-                updates = [runner.CtaLogUpdate("operational_state", "", "", "ok", state)]
+                updates = [CtaLogUpdate("operational_state", "", "", "ok", state)]
                 if cut_in_first:
-                    updates.insert(0, runner.CtaLogUpdate("command_completed", "run_normal_1", "run_normal", "ok", None))
+                    updates.insert(0, CtaLogUpdate("command_completed", "run_normal_1", "run_normal", "ok", None))
                 return updates
 
             def power():

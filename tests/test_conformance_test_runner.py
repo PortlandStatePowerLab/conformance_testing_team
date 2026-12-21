@@ -7,25 +7,27 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 from software.conformance_test_runner import (
-    CtaEventReader,
-    CutInStateError,
-    CutInStateTracker,
     DEFAULT_MASTER_SCHEDULE,
-    ProgressReporter,
-    _cta_communication_warnings,
-    _create_run_directory,
-    _archive_station_equipment,
     _launch_water_draw,
     build_parser,
+    prepare_master_schedule,
+    stop_water_draw_at_test_end,
+)
+from software.cta.cta_event_log import CtaEventReader, _cta_communication_warnings
+from software.reporting.final_outputs import generate_final_outputs
+from software.runtime.cut_in_tracker import CutInStateError, CutInStateTracker
+from software.runtime.progress import (
+    ProgressReporter,
     clock_text,
-    generate_final_outputs,
-    publish_run_results,
     progress_fields,
     progress_text,
-    prepare_master_schedule,
-    safe_identifier,
     schedule_summary,
-    stop_water_draw_at_test_end,
+)
+from software.runtime.result_publishing import publish_run_results
+from software.runtime.run_folder import (
+    _archive_station_equipment,
+    _create_run_directory,
+    safe_identifier,
 )
 from software.scheduling.schedule_parser import load_schedule
 from pathlib import Path
@@ -252,7 +254,7 @@ class ConformanceTestRunnerTests(unittest.TestCase):
             self.assertEqual(json.loads(second.read_text()), public)
 
     def test_archives_station_calibration_for_recording_reproducibility(self):
-        from software.conformance_test_runner import _archive_station_calibration
+        from software.runtime.run_folder import _archive_station_calibration
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -336,7 +338,7 @@ class ConformanceTestRunnerTests(unittest.TestCase):
         )
 
     @patch("software.station.station_identity.socket.gethostname", return_value="WH-station4")
-    @patch("software.conformance_test_runner._run_git")
+    @patch("software.runtime.result_publishing._run_git")
     def test_publish_commits_only_station_run_then_rebases_and_pushes(
         self, run_git, _hostname
     ):
@@ -369,7 +371,7 @@ class ConformanceTestRunnerTests(unittest.TestCase):
         )
 
     @patch("software.station.station_identity.socket.gethostname", return_value="WH-station2")
-    @patch("software.conformance_test_runner._run_git")
+    @patch("software.runtime.result_publishing._run_git")
     def test_publish_retries_push_after_refreshing_remote(self, run_git, _hostname):
         success = SimpleNamespace(returncode=0, stdout="/repository", stderr="")
         rejected = SimpleNamespace(returncode=1, stdout="", stderr="rejected")
@@ -409,7 +411,7 @@ class ConformanceTestRunnerTests(unittest.TestCase):
 
     def test_default_run_directory_uses_schedule_name_and_timestamp(self):
         with tempfile.TemporaryDirectory() as directory, patch(
-            "software.conformance_test_runner.pacific_filename_timestamp",
+            "software.runtime.run_folder.pacific_filename_timestamp",
             return_value="2026_08_16_120000_PDT",
         ):
             run_directory = _create_run_directory(
@@ -587,22 +589,22 @@ class ConformanceTestRunnerTests(unittest.TestCase):
         self.assertEqual(command[calibration_index + 1], str(calibration))
 
     def test_energy_plot_selection_uses_positive_recorded_flow(self):
-        from software.conformance_test_runner import _generate_selected_energy_take_plot
+        from software.reporting.final_outputs import _generate_selected_energy_take_plot
         cases = (None, "", "0\n0", "nan\ninf\n-1\nbad", "0\n0.5")
         for rows in cases:
             with self.subTest(rows=rows), tempfile.TemporaryDirectory() as temporary:
                 directory = Path(temporary)
                 if rows is not None:
                     (directory / "water_draw_1.csv").write_text("flow_gpm\n" + rows)
-                with patch("software.conformance_test_runner._generate_energy_take_plot") as dry, patch(
-                    "software.conformance_test_runner._generate_energy_take_water_plot"
+                with patch("software.reporting.final_outputs._generate_energy_take_plot") as dry, patch(
+                    "software.reporting.final_outputs._generate_energy_take_water_plot"
                 ) as wet:
                     _generate_selected_energy_take_plot(directory)
                 self.assertEqual(wet.call_count, int(rows == "0\n0.5"))
                 self.assertEqual(dry.call_count, int(rows != "0\n0.5"))
 
     def test_temperature_plot_is_skipped_without_temperature_data(self):
-        from software.conformance_test_runner import _generate_temperature_power_water_plot
+        from software.reporting.final_outputs import _generate_temperature_power_water_plot
 
         with tempfile.TemporaryDirectory() as directory, patch(
             "software.plots.generate_temperature_power_water_plot.generate"
@@ -611,7 +613,7 @@ class ConformanceTestRunnerTests(unittest.TestCase):
             generate.assert_not_called()
 
     def test_temperature_plot_uses_existing_generator_with_recorded_temperature(self):
-        from software.conformance_test_runner import _generate_temperature_power_water_plot
+        from software.reporting.final_outputs import _generate_temperature_power_water_plot
 
         with tempfile.TemporaryDirectory() as directory, patch(
             "software.plots.generate_temperature_power_water_plot.generate"
@@ -624,7 +626,7 @@ class ConformanceTestRunnerTests(unittest.TestCase):
             generate.assert_called_once_with(run, output_path=run / "temperature_power_water.png")
 
     def test_temperature_plot_is_skipped_when_draw_records_no_flow(self):
-        from software.conformance_test_runner import _generate_temperature_power_water_plot
+        from software.reporting.final_outputs import _generate_temperature_power_water_plot
 
         with tempfile.TemporaryDirectory() as directory, patch(
             "software.plots.generate_temperature_power_water_plot.generate"
@@ -642,31 +644,31 @@ class ConformanceTestRunnerTests(unittest.TestCase):
         run_directory = Path("run")
         with (
             patch(
-                "software.conformance_test_runner.generate_conformance_report",
+                "software.reporting.final_outputs.generate_conformance_report",
                 return_value=run_directory / "conformance_test_report.xlsx",
             ) as report,
             patch(
-                "software.conformance_test_runner._generate_selected_energy_take_plot",
+                "software.reporting.final_outputs._generate_selected_energy_take_plot",
                 return_value=run_directory / "energy_take_power_water.png",
             ) as energy_plot,
             patch(
-                "software.conformance_test_runner._generate_temperature_power_water_plot",
+                "software.reporting.final_outputs._generate_temperature_power_water_plot",
                 return_value=run_directory / "temperature_power_water.png",
             ) as temperature_plot,
             patch(
-                "software.conformance_test_runner._generate_water_draw_temperature_plot",
+                "software.reporting.final_outputs._generate_water_draw_temperature_plot",
                 return_value=run_directory / "water_draw_temperature.png",
             ) as draw_temperature_plot,
             patch(
-                "software.conformance_test_runner._generate_state_verification_plot",
+                "software.reporting.final_outputs._generate_state_verification_plot",
                 side_effect=ValueError("no states"),
             ) as state_plot,
             patch(
-                "software.conformance_test_runner._generate_phase_summary",
+                "software.reporting.final_outputs._generate_phase_summary",
                 return_value=run_directory / "phase_summary.png",
             ) as phase_summary,
             patch(
-                "software.conformance_test_runner._generate_event_timeline",
+                "software.reporting.final_outputs._generate_event_timeline",
                 return_value=run_directory / "event_timeline.png",
             ) as event_timeline,
         ):

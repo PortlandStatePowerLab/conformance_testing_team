@@ -9,6 +9,10 @@ subsystems without owning their construction.
 
 - `__init__.py`: supported package export: `run_controlled_water_draw`.
 - `controlled_water_draw_workflow.py`: one manual, finite target-volume water draw.
+- `processes.py`, `cut_in_tracker.py`, `progress.py`, `run_folder.py`,
+  `result_publishing.py`: conformance-runner support code (child processes,
+  Cut-in state tracking, terminal/GUI progress, run folder records, and result
+  publishing) used by `software/conformance_test_runner.py`.
 
 ## Public API
 

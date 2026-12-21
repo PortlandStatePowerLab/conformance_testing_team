@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from software import conformance_test_runner as runner
+from software.cta.cta_event_log import CtaLogUpdate
 from software.scheduling.schedule_parser import load_schedule
 
 
@@ -46,9 +47,9 @@ class RecoveryRunnerTests(unittest.TestCase):
 
             def updates():
                 state = 1 if heats and 180 <= clock[0] < 300 else 0
-                readings = [runner.CtaLogUpdate("operational_state", "", "", "ok", state)]
+                readings = [CtaLogUpdate("operational_state", "", "", "ok", state)]
                 if command_result and len(launched) == 1 and clock[0] - launched[0][1] == 60:
-                    readings.append(runner.CtaLogUpdate(
+                    readings.append(CtaLogUpdate(
                         "command_completed", original[0].event_id, "load_up", command_result, None
                     ))
                 return readings
