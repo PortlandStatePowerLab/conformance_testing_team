@@ -34,14 +34,11 @@ class ScheduleCompilerTests(unittest.TestCase):
                 preview_output=preview_path,
             )
 
-            self.assertGreaterEqual(
+            self.assertEqual(
                 len(events),
-                sum(
-                    event.event_type == "cta"
-                    for event in load_schedule(MASTER_SCHEDULE)
-                )
-                * 2,
+                sum(event.event_type == "cta" for event in load_schedule(MASTER_SCHEDULE)),
             )
+            self.assertTrue(all(event.command_code != "o" for event in events))
             machine_lines = machine_path.read_text(encoding="utf-8").splitlines()
             self.assertEqual(
                 machine_lines[0],
@@ -53,20 +50,18 @@ class ScheduleCompilerTests(unittest.TestCase):
                 if event.event_type == "cta"
             )
             self.assertEqual(
-                machine_lines[1],
-                f"{int(test_start.timestamp()) + first_cta.offset_seconds - 15},"
-                f"o,,auto_outside_comm_for_{first_cta.event_id},,,",
+                int(machine_lines[1].split(",")[0]),
+                int(test_start.timestamp()) + first_cta.offset_seconds,
             )
-
             with preview_path.open("r", encoding="utf-8", newline="") as handle:
                 preview = list(csv.DictReader(handle))
             self.assertEqual(
                 preview[0]["offset_seconds"],
-                str(first_cta.offset_seconds - 15),
+                str(first_cta.offset_seconds),
             )
             self.assertEqual(
                 preview[0]["scheduled_pacific"],
-                "2026-07-22T11:59:45-07:00",
+                "2026-07-22T12:00:00-07:00",
             )
 
     def test_advanced_load_up_is_compiled_with_all_three_arguments(self):
@@ -91,10 +86,10 @@ class ScheduleCompilerTests(unittest.TestCase):
                 preview_output=preview_path,
             )
             machine_lines = machine_path.read_text(encoding="utf-8").splitlines()
-            self.assertEqual(machine_lines[2], "1784746800,a,60,advanced_1,5,2,")
+            self.assertEqual(machine_lines[1], "1784746800,a,60,advanced_1,5,2,")
             with preview_path.open("r", encoding="utf-8", newline="") as handle:
                 preview = list(csv.DictReader(handle))
-            self.assertEqual(preview[1]["expected_operational_states"], "3|6")
+            self.assertEqual(preview[0]["expected_operational_states"], "3|6")
 
     def test_advanced_load_up_max_compiles_as_65535_minutes(self):
         rows = [
@@ -118,7 +113,7 @@ class ScheduleCompilerTests(unittest.TestCase):
 
             machine_lines = machine_path.read_text(encoding="utf-8").splitlines()
 
-        self.assertEqual(machine_lines[2], "1784746800,a,65535,advanced_1,5,2,")
+        self.assertEqual(machine_lines[1], "1784746800,a,65535,advanced_1,5,2,")
 
     def test_advanced_efficiency_zero_is_compiled_as_present(self):
         rows = [
@@ -145,88 +140,8 @@ class ScheduleCompilerTests(unittest.TestCase):
             with preview_path.open("r", encoding="utf-8", newline="") as handle:
                 preview = list(csv.DictReader(handle))
 
-        self.assertEqual(machine_lines[2], "1784746800,a,60,advanced_1,5,2,0")
-        self.assertEqual(preview[1]["advanced_efficiency"], "0")
-
-    def test_outside_communication_heartbeat_continues_through_run_normal(self):
-        rows = [
-            ["true", "shed_1", "00:00:00", "event", "cta", "shed", "1", "", "", "4|5", "", "", ""],
-            ["true", "normal_1", "00:30:00", "event", "cta", "run_normal", "max", "", "", "0|1", "", "", ""],
-            ["true", "test_end", "01:00:00", "event", "test", "end", "", "", "", "", "", "", ""],
-        ]
-        with tempfile.TemporaryDirectory() as directory:
-            output_directory = Path(directory)
-            master_path = output_directory / "master.csv"
-            with master_path.open("w", encoding="utf-8", newline="") as handle:
-                writer = csv.writer(handle)
-                writer.writerow(SCHEDULE_COLUMNS)
-                writer.writerows(rows)
-
-            events = compile_cta_schedule(
-                master_path,
-                test_start=datetime(2026, 7, 22, 19, 0, 0, tzinfo=timezone.utc),
-                controller_output=output_directory / "schedule.csv",
-                preview_output=output_directory / "preview.csv",
-            )
-
-        heartbeats = [
-            event
-            for event in events
-            if event.event_id.startswith("auto_outside_comm_heartbeat_")
-        ]
-        self.assertEqual(len(heartbeats), 5)
-        self.assertEqual(
-            [event.offset_seconds for event in heartbeats],
-            [9 * 60 + 45, 19 * 60 + 45,
-             39 * 60 + 45, 49 * 60 + 45, 59 * 60 + 45],
-        )
-        self.assertTrue(all(event.command_code == "o" for event in heartbeats))
-        self.assertTrue(all(event.prerequisite_for is None for event in heartbeats))
-        self.assertEqual(
-            sum(event.action == "shed" for event in events),
-            1,
-        )
-        self.assertTrue(
-            any(event.offset_seconds > 30 * 60 for event in heartbeats)
-        )
-
-    def test_heartbeat_can_be_disabled_without_removing_prerequisites(self):
-        rows = [
-            ["true", "load_up_1", "00:00:00", "event", "cta", "load_up", "20", "", "", "3|6", "", "", ""],
-            ["true", "normal_1", "00:25:00", "event", "cta", "run_normal", "max", "", "", "0|1", "", "", ""],
-            ["true", "test_end", "00:27:00", "event", "test", "end", "", "", "", "", "", "", ""],
-        ]
-        with tempfile.TemporaryDirectory() as directory:
-            output_directory = Path(directory)
-            master_path = output_directory / "master.csv"
-            with master_path.open("w", encoding="utf-8", newline="") as handle:
-                writer = csv.writer(handle)
-                writer.writerow(SCHEDULE_COLUMNS)
-                writer.writerows(rows)
-
-            events = compile_cta_schedule(
-                master_path,
-                test_start=datetime(2026, 7, 22, 19, 0, 0, tzinfo=timezone.utc),
-                controller_output=output_directory / "schedule.csv",
-                preview_output=output_directory / "preview.csv",
-                outside_communication_heartbeat_enabled=False,
-            )
-
-        self.assertFalse(
-            any(
-                event.event_id.startswith("auto_outside_comm_heartbeat_")
-                for event in events
-            )
-        )
-        prerequisites = [
-            event for event in events if event.prerequisite_for is not None
-        ]
-        self.assertEqual(len(prerequisites), 2)
-        self.assertEqual(
-            [event.offset_seconds for event in prerequisites],
-            [-15, 25 * 60 - 15],
-        )
-
+        self.assertEqual(machine_lines[1], "1784746800,a,60,advanced_1,5,2,0")
+        self.assertEqual(preview[0]["advanced_efficiency"], "0")
 
 if __name__ == "__main__":
     unittest.main()

@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, Iterator
 
 # Preserve the documented direct-script launch while allowing package imports.
 if __package__ in (None, ""):
@@ -33,6 +33,7 @@ try:
         FHR_TEMP_DROP,
         TEMP_DROP_TYPES,
         ScheduleEvent,
+        controller_outside_comm_mode,
         load_schedule,
     )
     from .sensors.sensor_configuration_loader import (
@@ -50,6 +51,7 @@ except ImportError:
         FHR_TEMP_DROP,
         TEMP_DROP_TYPES,
         ScheduleEvent,
+        controller_outside_comm_mode,
         load_schedule,
     )
     from sensors.sensor_configuration_loader import load_sensor_configuration
@@ -680,6 +682,18 @@ class CtaLogUpdate:
     command: str
     result: str
     operational_state: int | None
+    nak_reason: str = ""
+    execution: str = ""
+
+    def outcome_label(self) -> str:
+        if not self.execution:
+            return CTA_OUTCOME_LABELS.get(self.result, "failed")
+        label = CTA_COMMAND_LABELS.get(self.result, CTA_OUTCOME_LABELS.get(self.result, "failed"))
+        if self.execution == "application_error":
+            label = f"application error ({self.result.replace('_', ' ')})"
+        if self.result in {"nak", "application_nak"} and self.nak_reason:
+            return f"{label} ({self.nak_reason})"
+        return label
 
 
 CTA_OUTCOME_LABELS = {
@@ -690,48 +704,103 @@ CTA_OUTCOME_LABELS = {
 }
 
 
+CTA_COMMAND_LABELS = {
+    "nak": "rejected at the link layer",
+    "application_nak": "rejected by the application",
+    "timeout": "application reply timed out, execution unknown",
+    "no_ack_received": "no Link ACK, execution unknown",
+    "invalid_response": "invalid reply, execution unknown",
+    "serial_disconnected": "serial connection lost, execution unknown",
+    "bad_crc": "checksum error during response wait, execution unknown",
+    "send_error": "transmission failed or incomplete, execution unknown",
+    "error": "controller error, execution unknown",
+    "reboot_pending": "reboot pending, execution unknown",
+    "payload_not_negotiated": "not sent (payload negotiation incomplete)",
+    "payload_too_large": "not sent (payload too large)",
+    "message_type_unsupported": "not sent (unsupported message type)",
+    "invalid_command": "not sent (invalid command)",
+}
+
+
 class CtaEventReader:
     """Return newly appended CTA event-log rows without polling the CTA device."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._rows_seen = 0
-        self._file_size_seen = -1
+        self._identity: tuple[int, int] | None = None
+        self._offset = 0
+        self._tail = b""
+        self._header: list[str] | None = None
+
+    @staticmethod
+    def _lines(stream: IO[bytes], end: int) -> Iterator[str]:
+        # A normal iterator EOF lets csv accept an unfinished quoted field.
+        # Signal a temporary boundary instead, even inside a multiline row.
+        while True:
+            start = stream.tell()
+            if start >= end:
+                break
+            line = stream.readline(end - start)
+            if not line.endswith(b"\n"):
+                break
+            yield line.decode("utf-8-sig" if start == 0 else "utf-8")
+        raise EOFError
 
     def read_new(self) -> list[CtaLogUpdate]:
-        if not self.path.is_file():
+        try:
+            stream = self.path.open("rb")
+        except FileNotFoundError:
             return []
-        file_size = self.path.stat().st_size
-        if file_size == self._file_size_seen:
-            return []
-        data = self.path.read_bytes()
-        self._file_size_seen = len(data)
-        final_newline = data.rfind(b"\n")
-        if final_newline < 0:
-            return []
-        complete_text = data[: final_newline + 1].decode("utf-8-sig")
-        rows = list(csv.DictReader(complete_text.splitlines()))
-        if len(rows) < self._rows_seen:
-            self._rows_seen = 0
-        new_rows = rows[self._rows_seen :]
-        self._rows_seen = len(rows)
-        updates: list[CtaLogUpdate] = []
-        for row in new_rows:
-            state_text = (row.get("operational_state") or "").strip()
+        with stream:
+            info = os.fstat(stream.fileno())
+            identity = (info.st_dev, info.st_ino)
+            offset, header = self._offset, self._header
+            # A truncate and rewrite can pass the old offset between polls.
+            if identity == self._identity and info.st_size >= offset:
+                stream.seek(offset - len(self._tail))
+                if stream.read(len(self._tail)) != self._tail:
+                    offset, header = 0, None
+                elif info.st_size == offset:
+                    return []
+            else:
+                offset, header = 0, None
+            stream.seek(offset)
+            rows = csv.DictReader(self._lines(stream, info.st_size), fieldnames=header)
+            updates: list[CtaLogUpdate] = []
             try:
-                state = int(state_text) if state_text else None
-            except ValueError:
-                state = None
-            updates.append(
-                CtaLogUpdate(
-                    event=(row.get("event") or "").strip(),
-                    event_id=(row.get("event_id") or "").strip(),
-                    command=(row.get("command") or "").strip(),
-                    result=(row.get("result") or "").strip().lower(),
-                    operational_state=state,
-                )
-            )
-        return updates
+                if header is None:
+                    header = rows.fieldnames
+                    offset = stream.tell()
+                for row in rows:
+                    updates.append(self._update(row))
+                    offset = stream.tell()
+            except EOFError:
+                pass  # Resume at the last complete record on the next poll.
+            tail_size = min(offset, 128)
+            stream.seek(offset - tail_size)
+            self._tail = stream.read(tail_size)
+            self._identity, self._offset, self._header = identity, offset, header
+            return updates
+
+    @staticmethod
+    def _update(row: dict[str, str]) -> CtaLogUpdate:
+        state_text = (row.get("operational_state") or "").strip()
+        try:
+            state = int(state_text) if state_text else None
+        except ValueError:
+            state = None
+        return CtaLogUpdate(
+            event=(row.get("event") or "").strip(),
+            event_id=(row.get("event_id") or "").strip(),
+            command=(row.get("command") or "").strip(),
+            result=(row.get("result") or "").strip().lower(),
+            operational_state=state,
+            nak_reason=(row.get("nak_reason") or "").strip(),
+            execution=next(
+                (field.partition("=")[2] for field in (row.get("details") or "").split()
+                 if field.startswith("execution=")), ""
+            ),
+        )
 
 
 class CutInStateError(RuntimeError):
@@ -946,8 +1015,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--disable-outside-communication-heartbeat",
         action="store_true",
         help=(
-            "disable recurring 10-minute outside-communication "
-            "refreshes; per-command prerequisites remain enabled"
+            "run the CTA controller in manual outside-communication mode"
         ),
     )
     parser.add_argument(
@@ -1065,8 +1133,8 @@ def run_hardware_test(
         raise RuntimeError("--run-hardware is supported only on the Linux test station")
     if not args.cta_binary.is_file():
         raise FileNotFoundError(f"CTA controller binary not found: {args.cta_binary}")
-    if args.prestart_seconds < 15.0:
-        raise ValueError("prestart-seconds must be at least the 15-second CTA lead")
+    if args.prestart_seconds < 0:
+        raise ValueError("prestart-seconds must be nonnegative")
     if args.sensor_configuration is not None:
         load_sensor_configuration(args.sensor_configuration)
 
@@ -1122,6 +1190,7 @@ def run_hardware_test(
     outcome = "failed"
     failure_error: str | None = None
 
+    outside_comm_mode = controller_outside_comm_mode(events, args.disable_outside_communication_heartbeat)
     try:
         logger.record(
             "run_created",
@@ -1130,10 +1199,8 @@ def run_hardware_test(
                 "run_directory": str(run_directory),
                 "water_output_enabled": args.enable_water_output,
                 "automatic_outside_communication": all(event.automatic_outside_communication for event in events),
-                "outside_communication_heartbeat_enabled": (
-                    all(event.automatic_outside_communication for event in events)
-                    and not args.disable_outside_communication_heartbeat
-                ),
+                "outside_communication_heartbeat_enabled": outside_comm_mode == "auto",
+                "controller_outside_comm_mode": outside_comm_mode,
             },
         )
 
@@ -1165,9 +1232,6 @@ def run_hardware_test(
             test_start=test_start_utc,
             controller_output=args.cta_schedule,
             preview_output=run_directory / "cta_schedule_preview.csv",
-            outside_communication_heartbeat_enabled=(
-                not args.disable_outside_communication_heartbeat
-            ),
         )
         shutil.copy2(args.cta_schedule, run_directory / "cta_schedule_generated.csv")
 
@@ -1200,7 +1264,7 @@ def run_hardware_test(
         )
         controller = start_process(
             "cta_controller",
-            [str(args.cta_binary), "--schedule"],
+            [str(args.cta_binary), "--schedule", f"--outside-comm={outside_comm_mode}"],
             log_path=run_directory / "cta_controller.log",
             cwd=args.cta_controller_dir,
             environment=controller_environment,
@@ -1372,10 +1436,10 @@ def run_hardware_test(
                 command_label = cta_labels.get(update.event_id)
                 if command_label:
                     if update.event == "command_sent":
-                        cta_status = f"{command_label} sent"
+                        cta_status = f"{command_label} dispatching"
                         publish_running()
                     elif update.event in {"command_completed", "command_exception", "command_rejected"}:
-                        outcome_label = CTA_OUTCOME_LABELS.get(update.result, "failed")
+                        outcome_label = update.outcome_label()
                         cta_status = f"{command_label} {outcome_label}"
                         publish_running()
                 if update.event == "command_completed" and update.event_id:
@@ -1874,7 +1938,9 @@ def run_hardware_test(
                     logger.record("cta_return_to_normal", "requested")
                     controller.process.stdin.write("z\n")
                     controller.process.stdin.flush()
-                    controller.process.wait(timeout=args.shutdown_timeout_seconds)
+                    # An accepted final Run Normal triggers two temperature reads
+                    # after 30 seconds. Allow for both serial response timeouts.
+                    controller.process.wait(timeout=args.shutdown_timeout_seconds + 40.0)
                     logger.record(
                         "cta_return_to_normal",
                         "completed",
@@ -1949,11 +2015,9 @@ def main() -> int:
         print(
             "OUTSIDE_COMMUNICATION_HEARTBEAT "
             + (
-                "manual (no automatic prerequisites or heartbeats)"
-                if not all(event.automatic_outside_communication for event in events)
-                else "disabled (15-second command prerequisites remain enabled)"
-                if args.disable_outside_communication_heartbeat
-                else "enabled (refresh interval 13 minutes 30 seconds)"
+                "auto (CTA controller refreshes every 4 minutes)"
+                if controller_outside_comm_mode(events, args.disable_outside_communication_heartbeat) == "auto"
+                else "manual (explicit schedule rows only)"
             )
         )
         if args.master_schedule.suffix.lower() == ".xlsx":

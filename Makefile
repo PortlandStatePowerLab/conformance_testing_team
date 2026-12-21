@@ -29,7 +29,7 @@ help:
 	@echo "Schedule editor and workflow options:"
 	@echo "  make schedule-gui  Start the local schedule editor on 127.0.0.1:5000"
 	@echo "  SCHEDULE=<csv>  Use a canonical CSV instead of the default XLSX schedule"
-	@echo "  HEARTBEAT=false  Disable recurring outside-communication refreshes"
+	@echo "  HEARTBEAT=false  Use manual CTA outside communication"
 	@echo "  make check-heartbeat  Check that HEARTBEAT is true or false"
 	@echo ""
 	@echo "Reports and plots:"

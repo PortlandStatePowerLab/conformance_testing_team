@@ -81,8 +81,7 @@ EVENT_TYPES = {"cta", "water_draw", "test"}
 TRUE_VALUES = {"true", "yes", "1"}
 FALSE_VALUES = {"false", "no", "0"}
 MAX_DURATION = "max"
-OUTSIDE_COMMUNICATION_LEAD_SECONDS = 15
-OUTSIDE_COMMUNICATION_REFRESH_SECONDS = 10 * 60
+
 MAX_FINITE_DURATION_BYTE = 0xFE
 MAX_FINITE_DURATION_SECONDS = 2 * MAX_FINITE_DURATION_BYTE**2
 MAX_EVENT_DURATION_MINUTES = 2150
@@ -589,58 +588,20 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
     return enabled_events
 
 
-def generate_cta_events(
-    events: Iterable[ScheduleEvent],
-    *,
-    outside_communication_lead_seconds: int = OUTSIDE_COMMUNICATION_LEAD_SECONDS,
-    outside_communication_refresh_seconds: int = (
-        OUTSIDE_COMMUNICATION_REFRESH_SECONDS
-    ),
-    outside_communication_heartbeat_enabled: bool = True,
-) -> list[GeneratedCtaEvent]:
-    """Create CTA events with prerequisites and communication refreshes."""
-    if outside_communication_lead_seconds < 0:
-        raise ValueError("outside communication lead must not be negative")
-    if outside_communication_refresh_seconds <= 0:
-        raise ValueError("outside communication refresh must be positive")
+def controller_outside_comm_mode(
+    events: Iterable[ScheduleEvent], heartbeat_disabled: bool = False
+) -> str:
+    if heartbeat_disabled or not all(event.automatic_outside_communication for event in events):
+        return "manual"
+    return "auto"
 
-    scheduled_events = list(events)
-    automatic = all(event.automatic_outside_communication for event in scheduled_events)
-    cta_events = [event for event in scheduled_events if event.event_type == "cta"]
-    test_end = next(
-        (
-            event
-            for event in scheduled_events
-            if event.event_type == "test" and event.action == "end"
-        ),
-        None,
-    )
+
+def generate_cta_events(events: Iterable[ScheduleEvent]) -> list[GeneratedCtaEvent]:
+    """Translate explicit CTA events into controller schedule rows."""
     generated: list[GeneratedCtaEvent] = []
-    outside_communication_offsets: set[int] = set()
-    for event in cta_events:
-        prerequisite_offset = (
-            event.offset_seconds - outside_communication_lead_seconds
-        )
-        outside_communication_offsets.add(prerequisite_offset)
-        if automatic and event.action != "outside_communication":
-            generated.append(
-                GeneratedCtaEvent(
-                    event_id=f"auto_outside_comm_for_{event.event_id}",
-                    offset_seconds=prerequisite_offset,
-                    action="outside_communication",
-                    command_code="o",
-                    duration_byte=None,
-                    advanced_duration_minutes=None,
-                    advanced_value=None,
-                    advanced_units=None,
-                    advanced_efficiency=None,
-                    expected_operational_states=(),
-                    requested_duration_seconds=None,
-                    represented_duration_seconds=None,
-                    generated=True,
-                    prerequisite_for=event.event_id,
-                )
-            )
+    for event in events:
+        if event.event_type != "cta":
+            continue
         generated.append(
             GeneratedCtaEvent(
                 event_id=event.event_id,
@@ -669,45 +630,7 @@ def generate_cta_events(
             )
         )
 
-    if (
-        outside_communication_heartbeat_enabled
-        and automatic
-        and cta_events
-        and test_end is not None
-    ):
-        heartbeat_offset = (
-            min(outside_communication_offsets)
-            + outside_communication_refresh_seconds
-        )
-        heartbeat_number = 1
-        while heartbeat_offset < test_end.offset_seconds:
-            if heartbeat_offset in outside_communication_offsets:
-                heartbeat_offset += outside_communication_refresh_seconds
-                heartbeat_number += 1
-                continue
-            generated.append(
-                GeneratedCtaEvent(
-                    event_id=(
-                        "auto_outside_comm_heartbeat_"
-                        f"{heartbeat_number:02d}"
-                    ),
-                    offset_seconds=heartbeat_offset,
-                    action="outside_communication",
-                    command_code="o",
-                    duration_byte=None,
-                    advanced_duration_minutes=None,
-                    advanced_value=None,
-                    advanced_units=None,
-                    advanced_efficiency=None,
-                    expected_operational_states=(),
-                    requested_duration_seconds=None,
-                    represented_duration_seconds=None,
-                    generated=True,
-                )
-            )
-            heartbeat_number += 1
-            heartbeat_offset += outside_communication_refresh_seconds
-    return sorted(generated, key=lambda event: (event.offset_seconds, event.generated))
+    return sorted(generated, key=lambda event: event.offset_seconds)
 
 
 def main() -> int:
@@ -724,7 +647,7 @@ def main() -> int:
     cta_events = generate_cta_events(events)
     print(f"Schedule valid: {args.schedule}")
     print(f"Enabled events: {len(events)}")
-    print(f"Generated CTA events (including prerequisites): {len(cta_events)}")
+    print(f"Scheduled CTA events: {len(cta_events)}")
     return 0
 
 

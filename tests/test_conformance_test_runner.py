@@ -4,9 +4,10 @@ import io
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from software.conformance_test_runner import (
+    CtaEventReader,
     CutInStateError,
     CutInStateTracker,
     DEFAULT_MASTER_SCHEDULE,
@@ -35,6 +36,89 @@ MASTER_SCHEDULE = REPOSITORY_ROOT / "software" / "schedules" / "conformance_test
 
 
 class ConformanceTestRunnerTests(unittest.TestCase):
+    def test_cta_reader_waits_for_complete_records_across_appends(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cta_events.csv"
+            reader = CtaEventReader(path)
+            self.assertEqual(reader.read_new(), [])
+            path.write_bytes(b"\xef\xbb\xbfevent_id,event,operational_state,nak_reason,details\r")
+            self.assertEqual(reader.read_new(), [])
+            with path.open("ab") as log:
+                log.write(b'\ns1,operational_state,4,,\r\ns2,command_completed,,"first,\r\n')
+            states = reader.read_new()
+            self.assertEqual([(r.event_id, r.operational_state) for r in states], [("s1", 4)])
+            self.assertEqual(reader.read_new(), [])
+            with path.open("ab") as log:
+                log.write(b'second \xc3')
+            self.assertEqual(reader.read_new(), [])
+            with path.open("ab") as log:
+                log.write(b'\xa9 ""quoted""",execution=unknown\r\ns3,operational_state,0,,\n')
+            rows = reader.read_new()
+            self.assertEqual([r.event_id for r in rows], ["s2", "s3"])
+            self.assertEqual(rows[0].nak_reason, 'first,\r\nsecond é "quoted"')
+            self.assertEqual(rows[0].execution, "unknown")
+            self.assertEqual(rows[1].operational_state, 0)
+            self.assertEqual(reader.read_new(), [])
+
+    def test_cta_reader_restarts_on_replacement_and_truncation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cta_events.csv"
+            reader = CtaEventReader(path)
+            path.write_bytes(b"event,event_id\nstart,a\n")
+            self.assertEqual(reader.read_new()[0].event_id, "a")
+            replacement = path.with_suffix(".new")
+            replacement.write_bytes(b"event_id,event\nb,start\n")
+            replacement.replace(path)
+            self.assertEqual(reader.read_new()[0].event_id, "b")
+            path.write_bytes(b"event_id\nc\n")
+            self.assertEqual(reader.read_new()[0].event_id, "c")
+            path.write_bytes(b"event,event_id\nstart,d\nstop,e\n")
+            self.assertEqual([r.event_id for r in reader.read_new()], ["d", "e"])
+            self.assertEqual(reader.read_new(), [])
+
+    def test_cta_reader_skips_prior_records_on_append(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cta_events.csv"
+            path.write_bytes(b"event,event_id\n" + b"operational_state,old\n" * 10000)
+            reader = CtaEventReader(path)
+            self.assertEqual(len(reader.read_new()), 10000)
+            with path.open("ab") as log:
+                log.write(b"command_completed,new\n")
+            with path.open("rb") as actual:
+                stream = MagicMock(wraps=actual)
+                with patch.object(Path, "open", return_value=stream):
+                    self.assertEqual([r.event_id for r in reader.read_new()], ["new"])
+                self.assertLessEqual(stream.readline.call_count, 2)
+                self.assertGreater(stream.seek.call_args_list[0].args[0], 200000)
+
+    def test_scheduled_outcome_display_preserves_event_ids_and_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cta_events.csv"
+            path.write_text(
+                "event_id,event,command,result,nak_reason,details\n"
+                "s1,command_completed,shed,nak,Checksum error,execution=link_rejected\n"
+                "s2,command_completed,shed,application_nak,Busy,execution=application_rejected\n"
+                "s3,command_completed,shed,no_ack_received,,execution=unknown\n"
+                "s4,command_completed,shed,timeout,,execution=unknown link_ack=received\n"
+                "s5,command_completed,advanced_load_up,payload_too_large,,execution=not_sent\n"
+                "s6,command_completed,shed,bad_crc,,execution=unknown\n"
+                "s7,command_completed,shed,serial_disconnected,,execution=unknown\n",
+                encoding="utf-8",
+            )
+            rows = CtaEventReader(path).read_new()
+            self.assertEqual([r.event_id for r in rows], ["s1", "s2", "s3", "s4", "s5", "s6", "s7"])
+            self.assertEqual([r.result for r in rows], [
+                "nak", "application_nak", "no_ack_received", "timeout", "payload_too_large", "bad_crc",
+                "serial_disconnected",
+            ])
+            self.assertEqual(rows[0].outcome_label(), "rejected at the link layer (Checksum error)")
+            self.assertEqual(rows[1].outcome_label(), "rejected by the application (Busy)")
+            self.assertIn("execution unknown", rows[2].outcome_label())
+            self.assertIn("execution unknown", rows[3].outcome_label())
+            self.assertIn("not sent", rows[4].outcome_label())
+            self.assertEqual(rows[6].outcome_label(), "serial connection lost, execution unknown")
+            self.assertEqual(rows[5].outcome_label(), "checksum error during response wait, execution unknown")
+
     def test_cta_communication_warnings_include_nak_layer_command_and_reason(self):
         with tempfile.TemporaryDirectory() as directory:
             run_directory = Path(directory)
