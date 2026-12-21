@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "conformance-testing-team"
+version = "0.1.0"
+description = "CTA-2045 water-heater conformance-test station software"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "matplotlib",
+    "smbus2",
+]
+
+[project.optional-dependencies]
+pi = ["RPi.GPIO"]
+
+# The stations run this code from a repository checkout (see the Makefile and
+# bin/ wrappers); paths such as saved_data/ resolve relative to the checkout,
+# so install with `pip install -e .` rather than as a regular package.
+[tool.setuptools.packages.find]
+include = ["software*"]
+
+[tool.setuptools.package-data]
+"software.gui" = ["templates/*", "static/*", "gui_schedules/*"]

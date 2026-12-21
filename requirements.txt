@@ -1,0 +1,6 @@
+# Runtime dependencies for running from a checkout without `pip install`.
+# pyproject.toml is the source of truth; keep this file in sync with it.
+matplotlib
+smbus2
+# On the station Raspberry Pis also install:
+# RPi.GPIO
