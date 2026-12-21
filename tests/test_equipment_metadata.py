@@ -121,7 +121,7 @@ class EquipmentMetadataTests(unittest.TestCase):
 
     def test_operational_defaults_use_private_records_and_plots_use_public(self):
         from software import conformance_test_runner as runner
-        from software.gui import schedule_gui
+        from software.gui import station_info
         from software.station import equipment_metadata, hardware_preflight
         from software.sensors import water_temp_calibration_loader as water
         from software.calibration_tools import (
@@ -131,7 +131,7 @@ class EquipmentMetadataTests(unittest.TestCase):
         from software.monitoring import wh_power_monitor
         saved = Path(runner.__file__).resolve().parents[1] / "saved_data"
         self.assertEqual(runner.DEFAULT_EQUIPMENT_DIRECTORY, saved / "private" / "equipment")
-        self.assertEqual(schedule_gui.DEFAULT_EQUIPMENT_DIRECTORY, saved / "private" / "equipment")
+        self.assertEqual(station_info.DEFAULT_EQUIPMENT_DIRECTORY, saved / "private" / "equipment")
         self.assertEqual(equipment_metadata.EQUIPMENT_DIRECTORY, saved / "equipment")
         for module in (runner, water, hot_water_temp_calibration, cold_water_temp_calibration,
                        flow_rate_calibration, power_calibration):

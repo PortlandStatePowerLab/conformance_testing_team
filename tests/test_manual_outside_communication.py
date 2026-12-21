@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from software.gui.schedule_gui import save_schedule, load_schedule_rows
+from software.gui.schedule_files import save_schedule, load_schedule_rows
 from software.scheduling.schedule_compiler import compile_cta_schedule
 from software.scheduling.schedule_parser import (
     ScheduleValidationError, controller_outside_comm_mode, generate_cta_events, load_schedule,

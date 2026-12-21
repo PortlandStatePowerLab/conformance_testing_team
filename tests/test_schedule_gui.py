@@ -10,29 +10,35 @@ from urllib.request import Request, urlopen
 from unittest.mock import patch
 
 from software.station.hardware_preflight import PreflightCheck
-from software.gui.schedule_gui import (
-    DEFAULT_IDLE_TIMEOUT_HOURS,
+from software.gui.run_control import (
     current_run,
-    dismiss_current_run,
     delete_current_stopped_results,
-    derive_rows,
-    editor_metadata,
-    friendly_schedule_name,
-    load_station_equipment,
-    load_schedule_rows,
+    dismiss_current_run,
     launch_run,
-    normalize_schedule_name,
-    positive_hours,
-    run_is_active,
     request_current_run_stop,
+    run_is_active,
+)
+from software.gui.schedule_files import (
+    derive_rows,
+    friendly_schedule_name,
+    load_schedule_rows,
+    normalize_schedule_name,
     save_schedule,
     schedule_uses_water,
-    ScheduleGuiHandler,
-    serve_until_idle,
     shared_schedule_choices,
     shared_schedule_filename,
-    station_suffix_from_hostname,
     validate_rows,
+)
+from software.gui.schedule_gui import (
+    DEFAULT_IDLE_TIMEOUT_HOURS,
+    ScheduleGuiHandler,
+    positive_hours,
+    serve_until_idle,
+)
+from software.gui.station_info import (
+    editor_metadata,
+    load_station_equipment,
+    station_suffix_from_hostname,
 )
 from software.scheduling.schedule_parser import ScheduleValidationError, load_schedule
 
@@ -377,7 +383,7 @@ class ScheduleGuiTests(unittest.TestCase):
             runs = root / "runs"
             schedule, _ = save_schedule(schedules, "safe", master_rows())
             fake_process = unittest.mock.Mock()
-            with patch("software.gui.schedule_gui.subprocess.Popen", return_value=fake_process) as popen:
+            with patch("software.gui.run_control.subprocess.Popen", return_value=fake_process) as popen:
                 launched = launch_run(runs, schedule, water=True)
                 snapshot = Path(launched["schedule_snapshot"])
                 self.assertEqual(snapshot.read_bytes(), schedule.read_bytes())
