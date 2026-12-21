@@ -8,10 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-try:
-    from software.conformance_test_runner import DEFAULT_CTA_BINARY, DEFAULT_CTA_DIRECTORY
-except ImportError:
-    from software.conformance_test_runner import DEFAULT_CTA_BINARY, DEFAULT_CTA_DIRECTORY
+from software.conformance_test_runner import DEFAULT_CTA_BINARY, DEFAULT_CTA_DIRECTORY
 
 
 CAPABILITY_NAMES = {

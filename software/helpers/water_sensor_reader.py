@@ -6,24 +6,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-try:
-    from .hardware_map import CH_AMBIENT, CH_COLD, CH_FLOW, CH_HOT
-    from .sensor_conversion import (
-        SensorConversionConfig,
-        celsius_to_fahrenheit,
-        counts_to_voltage,
-        load_sensor_config,
-        loop_value,
-    )
-except ImportError:
-    from helpers.hardware_map import CH_AMBIENT, CH_COLD, CH_FLOW, CH_HOT
-    from helpers.sensor_conversion import (
-        SensorConversionConfig,
-        celsius_to_fahrenheit,
-        counts_to_voltage,
-        load_sensor_config,
-        loop_value,
-    )
+from software.helpers.hardware_map import CH_AMBIENT, CH_COLD, CH_FLOW, CH_HOT
+from software.helpers.sensor_conversion import (
+    SensorConversionConfig,
+    celsius_to_fahrenheit,
+    counts_to_voltage,
+    load_sensor_config,
+    loop_value,
+)
 
 
 class SensorAdc(Protocol):

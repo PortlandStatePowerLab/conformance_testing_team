@@ -16,9 +16,9 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUTPUT_DIRECTORY = REPOSITORY_ROOT / "saved_data"
 DEFAULT_CALIBRATION_DIRECTORY = DEFAULT_OUTPUT_DIRECTORY / "calibration"
 
-# Preserve direct-file execution in addition to ``python -m`` execution.
+# Allow running this file directly as well as with python -m.
 if __package__ in (None, ""):
-    sys.path.insert(0, str(REPOSITORY_ROOT))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 
 def build_parser() -> argparse.ArgumentParser:

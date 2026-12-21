@@ -4,6 +4,12 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from pathlib import Path
+import sys
+
+# Allow running this file directly as well as with python -m.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from software.cold_water.station_sensor_source import (
     build_station_sensor_session,

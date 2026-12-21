@@ -6,7 +6,12 @@ import json
 import re
 import math
 from pathlib import Path
+import sys
 from typing import Any
+
+# Allow running this file directly as well as with python -m.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 
 EQUIPMENT_DIRECTORY = Path(__file__).resolve().parents[2] / "saved_data" / "equipment"

@@ -11,9 +11,14 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, time
 from pathlib import Path
+import sys
 
 import matplotlib.dates as mdates
 from matplotlib.figure import Figure
+
+# Allow running this file directly as well as with python -m.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from software.station.equipment_metadata import equipment_title_line
 from software.plots.measurement_time_range import measurement_end_timestamp

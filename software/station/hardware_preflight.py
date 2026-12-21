@@ -17,8 +17,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
 
+# Allow running this file directly as well as with python -m.
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from software.conformance_test_runner import (
     DEFAULT_CANONICAL_SCHEDULE,

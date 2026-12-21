@@ -8,6 +8,11 @@ import csv
 import statistics
 from datetime import time, timedelta
 from pathlib import Path
+import sys
+
+# Allow running this file directly as well as with python -m.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from software.plots.measurement_time_range import measurement_end_timestamp
 from software.plots.run_plot import (

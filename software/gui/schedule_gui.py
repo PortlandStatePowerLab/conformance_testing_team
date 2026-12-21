@@ -25,51 +25,30 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from urllib.parse import parse_qs, unquote, urlsplit
 
-# Support both module and direct-script launches.
+# Allow running this file directly as well as with python -m.
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 
-try:
-    from software.cta.cta_operational_states import EXPECTED_STATES_BY_ACTION
-    from software.scheduling.schedule_parser import (
-        ADVANCED_UNIT_CODES,
-        CTA_ACTION_CODES,
-        DRAW_EXTENDED_SCHEDULE_COLUMNS,
-        MAX_DURATION,
-        ScheduleEvent,
-        ScheduleValidationError,
-        load_schedule,
-    )
-    from software.station.hardware_preflight import (
-        PreflightCheck,
-        build_parser as build_preflight_parser,
-        run_preflight,
-    )
-    from software.cta.wh_information import read_wh_information
-    from software.gui.run_data import RunData, load_run
-    from software.gui.run_results import DOWNLOAD_TYPES, list_runs, run_directory as saved_run_directory, run_file, run_files
-    from software.station.station_identity import station_results_directory
-except ImportError:
-    from software.cta.cta_operational_states import EXPECTED_STATES_BY_ACTION
-    from software.scheduling.schedule_parser import (
-        ADVANCED_UNIT_CODES,
-        CTA_ACTION_CODES,
-        DRAW_EXTENDED_SCHEDULE_COLUMNS,
-        MAX_DURATION,
-        ScheduleEvent,
-        ScheduleValidationError,
-        load_schedule,
-    )
-    from software.station.hardware_preflight import (
-        PreflightCheck,
-        build_parser as build_preflight_parser,
-        run_preflight,
-    )
-    from software.cta.wh_information import read_wh_information
-    from software.gui.run_data import RunData, load_run
-    from software.gui.run_results import DOWNLOAD_TYPES, list_runs, run_directory as saved_run_directory, run_file, run_files
-    from software.station.station_identity import station_results_directory
+from software.cta.cta_operational_states import EXPECTED_STATES_BY_ACTION
+from software.scheduling.schedule_parser import (
+    ADVANCED_UNIT_CODES,
+    CTA_ACTION_CODES,
+    DRAW_EXTENDED_SCHEDULE_COLUMNS,
+    MAX_DURATION,
+    ScheduleEvent,
+    ScheduleValidationError,
+    load_schedule,
+)
+from software.station.hardware_preflight import (
+    PreflightCheck,
+    build_parser as build_preflight_parser,
+    run_preflight,
+)
+from software.cta.wh_information import read_wh_information
+from software.gui.run_data import RunData, load_run
+from software.gui.run_results import DOWNLOAD_TYPES, list_runs, run_directory as saved_run_directory, run_file, run_files
+from software.station.station_identity import station_results_directory
 
 
 GUI_DIRECTORY = Path(__file__).resolve().parent

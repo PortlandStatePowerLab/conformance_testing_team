@@ -13,17 +13,14 @@ import zipfile
 from collections import Counter
 from pathlib import Path, PurePosixPath
 
+# Allow running this file directly as well as with python -m.
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from xml.etree import ElementTree
 
-try:
-    from software.cta.cta_operational_states import EXPECTED_STATES_BY_ACTION
-    from .schedule_parser import SCHEDULE_COLUMNS, load_schedule
-except ImportError:
-    from software.cta.cta_operational_states import EXPECTED_STATES_BY_ACTION
-    from schedule_parser import SCHEDULE_COLUMNS, load_schedule
+from software.cta.cta_operational_states import EXPECTED_STATES_BY_ACTION
+from software.scheduling.schedule_parser import SCHEDULE_COLUMNS, load_schedule
 
 
 MAIN_SHEET_NAME = "conformance_test_schedule_main"

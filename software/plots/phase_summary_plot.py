@@ -9,8 +9,13 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+import sys
 
 from matplotlib.figure import Figure
+
+# Allow running this file directly as well as with python -m.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from software.station.equipment_metadata import equipment_title_line
 

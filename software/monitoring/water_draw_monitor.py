@@ -14,9 +14,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-# Preserve direct-script execution in addition to the scheduler's module launch.
+# Allow running this file directly as well as with python -m.
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from software.cold_water.client import DEFAULT_SOCKET_PATH
 from software.cold_water.station_sensor_source import (

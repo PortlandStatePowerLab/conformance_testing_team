@@ -4,6 +4,11 @@ import argparse
 from datetime import time
 from pathlib import Path
 from matplotlib.ticker import MaxNLocator
+import sys
+
+# Allow running this file directly as well as with python -m.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from software.plots.measurement_time_range import measurement_end_timestamp
 from software.plots.paper_style import equipment_name, paper_figure, save_paper, style_axis, compact_clock_labels

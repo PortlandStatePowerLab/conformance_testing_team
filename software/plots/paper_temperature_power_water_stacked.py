@@ -3,6 +3,11 @@
 import argparse
 from datetime import time
 from pathlib import Path
+import sys
+
+# Allow running this file directly as well as with python -m.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from software.plots.paper_run_plot_water import plot_paper_run
 from software.plots.paper_style import save_paper

@@ -13,8 +13,9 @@ from pathlib import Path
 import matplotlib.dates as mdates
 
 
+# Allow running this file directly as well as with python -m.
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from software.plots.measurement_time_range import measurement_end_timestamp
 from software.plots.run_plot import (  # noqa: E402

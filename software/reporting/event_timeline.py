@@ -10,8 +10,13 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+import sys
 
 from matplotlib.figure import Figure
+
+# Allow running this file directly as well as with python -m.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from software.reporting.fhr_release_check import release_observation
 from software.station.equipment_metadata import equipment_title_line

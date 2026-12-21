@@ -8,12 +8,17 @@ import csv
 import json
 import math
 import os
+import sys
 import tempfile
 import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 from xml.etree import ElementTree
+
+# Allow running this file directly as well as with python -m.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 
 REPORT_FILENAME = "conformance_test_report.xlsx"

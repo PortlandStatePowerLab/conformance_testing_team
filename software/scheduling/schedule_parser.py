@@ -15,14 +15,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterable
 
+# Allow running this file directly as well as with python -m.
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 
-try:
-    from software.cta.cta_operational_states import CUT_IN_STATES_BY_ACTION
-except ImportError:
-    from software.cta.cta_operational_states import CUT_IN_STATES_BY_ACTION
+from software.cta.cta_operational_states import CUT_IN_STATES_BY_ACTION
 
 CUT_IN_RECOVERY_TIMEOUT_SECONDS = 12 * 60 * 60
 # FHR Temp Drop ends like Temp Drop but, after the first draw, starts at the

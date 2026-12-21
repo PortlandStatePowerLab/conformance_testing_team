@@ -1,9 +1,6 @@
 """Construct and safely configure the WH station GPIO valve driver."""
 
-try:
-    from ..station.station_hardware_map import VALVE_PIN
-except ImportError:
-    from station.station_hardware_map import VALVE_PIN
+from software.station.station_hardware_map import VALVE_PIN
 
 from .gpio_valve_driver import GpioValveDriver
 

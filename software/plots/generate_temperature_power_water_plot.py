@@ -9,8 +9,9 @@ import sys
 from pathlib import Path
 
 
+# Allow running this file directly as well as with python -m.
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from software.plots.run_plot import _duck_curve_display_start, _shift, _timestamp, load_run_plot_data  # noqa: E402
 from software.plots.run_plot_water import plot_run_with_water  # noqa: E402

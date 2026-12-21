@@ -5,32 +5,18 @@ from pathlib import Path
 
 from software.calibration_tools.calibration_backup import replace_station_backup
 
-try:
-    from software.helpers.hardware_map import (
-        I2C_BUS,
-        ACS37800_I2C_ADDR,
-        REG_VRMS_REGISTER,
-        REG_POWER_REGISTER,
-        REG_POWER_FACTOR_REGISTER,
-        NOISE_FLOOR_VRMS_CODES,
-        NOISE_FLOOR_IRMS_CODES,
-        NOISE_FLOOR_V_VOLTS,
-        NOISE_FLOOR_I_AMPS,
-        POWER_ABS,
-    )
-except ImportError:
-    from helpers.hardware_map import (
-        I2C_BUS,
-        ACS37800_I2C_ADDR,
-        REG_VRMS_REGISTER,
-        REG_POWER_REGISTER,
-        REG_POWER_FACTOR_REGISTER,
-        NOISE_FLOOR_VRMS_CODES,
-        NOISE_FLOOR_IRMS_CODES,
-        NOISE_FLOOR_V_VOLTS,
-        NOISE_FLOOR_I_AMPS,
-        POWER_ABS,
-    )
+from software.helpers.hardware_map import (
+    I2C_BUS,
+    ACS37800_I2C_ADDR,
+    REG_VRMS_REGISTER,
+    REG_POWER_REGISTER,
+    REG_POWER_FACTOR_REGISTER,
+    NOISE_FLOOR_VRMS_CODES,
+    NOISE_FLOOR_IRMS_CODES,
+    NOISE_FLOOR_V_VOLTS,
+    NOISE_FLOOR_I_AMPS,
+    POWER_ABS,
+)
 
 # These are helper functions specific to capturing and caclulating power elements
 

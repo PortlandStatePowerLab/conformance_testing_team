@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from pathlib import Path
+import sys
 from typing import TYPE_CHECKING
+
+# Allow running this file directly as well as with python -m.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from software.adc import adc_acquisition_diagnostic as diagnostic
 from software.adc.adc_acquisition_diagnostic import (

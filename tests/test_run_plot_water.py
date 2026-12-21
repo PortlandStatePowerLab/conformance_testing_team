@@ -14,7 +14,7 @@ class RunPlotWaterTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from datetime import time
-        from test_run_plot import RunPlotTests
+        from tests.test_run_plot import RunPlotTests
         from software.plots.run_plot_water import plot_run_with_water
 
         with tempfile.TemporaryDirectory() as temporary:

@@ -51,7 +51,7 @@ test:
 	$(PYTHON) -m unittest discover -s tests -v
 
 validate:
-	$(PYTHON) software/conformance_test_runner.py $(RUNNER_SCHEDULE_FLAG)
+	$(PYTHON) -m software.conformance_test_runner $(RUNNER_SCHEDULE_FLAG)
 
 schedule-gui:
 	$(PYTHON) -m software.gui.schedule_gui
@@ -71,16 +71,16 @@ preflight-water: check-heartbeat
 	$(PYTHON) -m software.station.hardware_preflight --water $(PREFLIGHT_SCHEDULE_FLAG) $(HEARTBEAT_FLAG) $(if $(SENSOR_CONFIGURATION),--sensor-configuration "$(SENSOR_CONFIGURATION)")
 
 run: preflight
-	$(PYTHON) software/conformance_test_runner.py --run-hardware $(RUNNER_SCHEDULE_FLAG) $(HEARTBEAT_FLAG)
+	$(PYTHON) -m software.conformance_test_runner --run-hardware $(RUNNER_SCHEDULE_FLAG) $(HEARTBEAT_FLAG)
 
 run-water: preflight-water
-	$(PYTHON) software/conformance_test_runner.py --run-hardware --enable-water-output $(RUNNER_SCHEDULE_FLAG) $(HEARTBEAT_FLAG)
+	$(PYTHON) -m software.conformance_test_runner --run-hardware --enable-water-output $(RUNNER_SCHEDULE_FLAG) $(HEARTBEAT_FLAG)
 
 run-water-configured:
 	@test -n "$(SENSOR_CONFIGURATION)" || (echo "SENSOR_CONFIGURATION is required"; exit 2)
 	@test -f "$(SENSOR_CONFIGURATION)" || (echo "Sensor configuration file not found: $(SENSOR_CONFIGURATION)"; exit 2)
 	@$(MAKE) preflight-water SENSOR_CONFIGURATION="$(SENSOR_CONFIGURATION)"
-	$(PYTHON) software/conformance_test_runner.py --run-hardware --enable-water-output $(RUNNER_SCHEDULE_FLAG) $(HEARTBEAT_FLAG) --sensor-configuration "$(SENSOR_CONFIGURATION)"
+	$(PYTHON) -m software.conformance_test_runner --run-hardware --enable-water-output $(RUNNER_SCHEDULE_FLAG) $(HEARTBEAT_FLAG) --sensor-configuration "$(SENSOR_CONFIGURATION)"
 
 # Backward-compatible alias for the earlier target and variable names.
 run-water-calibrated:

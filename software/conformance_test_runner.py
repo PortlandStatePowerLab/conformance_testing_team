@@ -18,44 +18,25 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import IO, Any, Iterator
 
-# Preserve the documented direct-script launch while allowing package imports.
+# Allow running this file directly as well as with python -m.
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # repo root
 
-try:
-    from software.cta.cta_operational_states import CUT_IN_STATES_BY_ACTION
-    from software.reporting.conformance_report import generate_conformance_report
-    from .scheduling.schedule_compiler import compile_cta_schedule
-    from .scheduling.schedule_parser import (
-        CUT_IN_RECOVERY_TIMEOUT_SECONDS,
-        FHR_FINAL,
-        FHR_ONE_HOUR_SECONDS,
-        FHR_TEMP_DROP,
-        TEMP_DROP_TYPES,
-        ScheduleEvent,
-        controller_outside_comm_mode,
-        load_schedule,
-    )
-    from .sensors.sensor_configuration_loader import (
-        load_sensor_configuration,
-    )
-    from .scheduling.xlsx_schedule_importer import import_xlsx_schedule
-except ImportError:
-    from software.cta.cta_operational_states import CUT_IN_STATES_BY_ACTION
-    from software.reporting.conformance_report import generate_conformance_report
-    from software.scheduling.schedule_compiler import compile_cta_schedule
-    from software.scheduling.schedule_parser import (
-        CUT_IN_RECOVERY_TIMEOUT_SECONDS,
-        FHR_FINAL,
-        FHR_ONE_HOUR_SECONDS,
-        FHR_TEMP_DROP,
-        TEMP_DROP_TYPES,
-        ScheduleEvent,
-        controller_outside_comm_mode,
-        load_schedule,
-    )
-    from sensors.sensor_configuration_loader import load_sensor_configuration
-    from software.scheduling.xlsx_schedule_importer import import_xlsx_schedule
+from software.cta.cta_operational_states import CUT_IN_STATES_BY_ACTION
+from software.reporting.conformance_report import generate_conformance_report
+from software.scheduling.schedule_compiler import compile_cta_schedule
+from software.scheduling.schedule_parser import (
+    CUT_IN_RECOVERY_TIMEOUT_SECONDS,
+    FHR_FINAL,
+    FHR_ONE_HOUR_SECONDS,
+    FHR_TEMP_DROP,
+    TEMP_DROP_TYPES,
+    ScheduleEvent,
+    controller_outside_comm_mode,
+    load_schedule,
+)
+from software.sensors.sensor_configuration_loader import load_sensor_configuration
+from software.scheduling.xlsx_schedule_importer import import_xlsx_schedule
 
 from software.runtime.draw_recovery import DrawRecovery, STATE_FRESHNESS_SECONDS
 from software.runtime.draw_stop_record import draw_cut_off_temperature_f, read_draw_stop_record

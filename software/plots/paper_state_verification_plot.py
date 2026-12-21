@@ -2,6 +2,11 @@
 
 import argparse
 from pathlib import Path
+import sys
+
+# Allow running this file directly as well as with python -m.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 from software.plots.paper_style import equipment_name, paper_figure, save_paper, compact_clock_labels
 from software.plots.run_plot import _duck_curve_display_start, _shift

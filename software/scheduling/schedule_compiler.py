@@ -12,16 +12,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
+# Allow running this file directly as well as with python -m.
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
 
-try:
-    from software.helpers.pacific_time import pacific_datetime
-    from .schedule_parser import GeneratedCtaEvent, generate_cta_events, load_schedule
-except ImportError:
-    from software.helpers.pacific_time import pacific_datetime
-    from schedule_parser import GeneratedCtaEvent, generate_cta_events, load_schedule
+from software.helpers.pacific_time import pacific_datetime
+from software.scheduling.schedule_parser import GeneratedCtaEvent, generate_cta_events, load_schedule
 
 
 MACHINE_COLUMNS = (

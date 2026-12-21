@@ -17,6 +17,10 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+# Allow running this file directly as well as with python -m.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
+
 from software.calibration_tools.calibration_backup import replace_station_backup
 from software.helpers.exception_notes import add_exception_note
 from software.sensors import SensorReader
