@@ -6,14 +6,14 @@ import sys
 
 # Allow running this file directly as well as with python -m.
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # repo root
 
-from software.plots.paper_style import equipment_name, paper_figure, save_paper, compact_clock_labels
+from software.plots.paper.paper_style import equipment_name, paper_figure, save_paper, compact_clock_labels
 from software.plots.run_plot import _duck_curve_display_start, _shift
 from software.plots.state_verification_plot import load_verification_data, verification_status, _segments, StateReport
 from software.plots.run_plot_water import STATUS_COLORS
 from software.plots.time_axis import apply_even_clock_ticks
-from software.plots.paper_style import draw_state_change_dividers
+from software.plots.paper.paper_style import draw_state_change_dividers
 
 
 def plot_paper_state_verification(run_directory, *, width=3.5, height=3.2):

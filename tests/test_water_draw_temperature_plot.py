@@ -104,7 +104,7 @@ class WaterDrawTemperaturePlotTests(unittest.TestCase):
                 figure.clear()
 
     def test_broken_axis_uses_clock_labels_and_proportional_widths(self):
-        from software.plots.water_draw_temperature_broken_axis import build_figure as broken_figure, generate as broken_generate
+        from software.plots.paper.water_draw_temperature_broken_axis import build_figure as broken_figure, generate as broken_generate
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -143,7 +143,7 @@ class WaterDrawTemperaturePlotTests(unittest.TestCase):
             self.assertEqual(load_draws(root)[0].reason, "cut_in_observed")
 
     def test_continuous_command_header_checks_the_omitted_interval(self):
-        from software.plots.water_draw_temperature_continuous_command import build_figure as continuous_figure
+        from software.plots.paper.water_draw_temperature_continuous_command import build_figure as continuous_figure
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

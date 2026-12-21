@@ -8,12 +8,12 @@ from unittest.mock import patch
 import matplotlib.dates as mdates
 from matplotlib.figure import Figure
 
-from software.plots.temperature_power_water_trimmed import build_figure, cutoff_timestamp
+from software.plots.paper.temperature_power_water_trimmed import build_figure, cutoff_timestamp
 
 
 class TrimmedTemperaturePlotTests(unittest.TestCase):
     def test_cutoff_uses_latest_stop_not_filename_order(self):
-        with patch("software.plots.temperature_power_water_trimmed.load_draws", return_value=[
+        with patch("software.plots.paper.temperature_power_water_trimmed.load_draws", return_value=[
             SimpleNamespace(stop=datetime(2026, 11, 16, 16, 13, 6)),
             SimpleNamespace(stop=datetime(2026, 11, 16, 14, 30)),
         ]):
@@ -39,7 +39,7 @@ class TrimmedTemperaturePlotTests(unittest.TestCase):
         main.set_ylim(60, 140)
         data = SimpleNamespace(energy=[SimpleNamespace(timestamp=start)],
                                power=[SimpleNamespace(timestamp=start)], phases=())
-        module = "software.plots.temperature_power_water_trimmed."
+        module = "software.plots.paper.temperature_power_water_trimmed."
         with patch(module + "cutoff_timestamp", return_value=cutoff), patch(
             module + "load_run_plot_data", return_value=data
         ), patch(module + "_duck_curve_display_start", return_value=start), patch(

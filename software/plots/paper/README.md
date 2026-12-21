@@ -3,14 +3,14 @@
 Run from `conformance_testing_team`:
 
 ```powershell
-python -m software.plots.paper_run_plot PATH_TO_RUN
-python -m software.plots.paper_run_plot_flow PATH_TO_RUN
-python -m software.plots.paper_run_plot_water PATH_TO_RUN
-python -m software.plots.paper_temperature_power_water PATH_TO_RUN
-python -m software.plots.paper_temperature_power PATH_TO_RUN
-python -m software.plots.paper_flow_power PATH_TO_RUN
-python -m software.plots.paper_phase_summary_plot PATH_TO_RUN
-python -m software.plots.paper_state_verification_plot PATH_TO_RUN
+python -m software.plots.paper.paper_run_plot PATH_TO_RUN
+python -m software.plots.paper.paper_run_plot_flow PATH_TO_RUN
+python -m software.plots.paper.paper_run_plot_water PATH_TO_RUN
+python -m software.plots.paper.paper_temperature_power_water PATH_TO_RUN
+python -m software.plots.paper.paper_temperature_power PATH_TO_RUN
+python -m software.plots.paper.paper_flow_power PATH_TO_RUN
+python -m software.plots.paper.paper_phase_summary_plot PATH_TO_RUN
+python -m software.plots.paper.paper_state_verification_plot PATH_TO_RUN
 ```
 
 `paper_temperature_power_water` uses the combined overlay layout with green

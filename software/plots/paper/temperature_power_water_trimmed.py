@@ -11,7 +11,7 @@ import matplotlib.dates as mdates
 
 # Allow running this file directly as well as with python -m.
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # repo root
 
 from software.plots.generate_temperature_power_water_plot import build_figure as full_figure
 from software.plots.run_plot import _duck_curve_display_start, _shift, load_run_plot_data

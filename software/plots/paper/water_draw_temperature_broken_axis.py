@@ -12,7 +12,7 @@ from matplotlib.ticker import FixedLocator, FuncFormatter
 
 # Allow running this file directly as well as with python -m.
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # repo root
 
 from software.plots.water_draw_temperature import build_figure as panel_figure, load_draws
 

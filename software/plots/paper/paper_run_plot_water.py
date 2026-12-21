@@ -8,10 +8,10 @@ import sys
 
 # Allow running this file directly as well as with python -m.
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # repo root
 
 from software.plots.measurement_time_range import measurement_end_timestamp
-from software.plots.paper_style import equipment_name, paper_figure, save_paper, style_axis, compact_clock_labels
+from software.plots.paper.paper_style import equipment_name, paper_figure, save_paper, style_axis, compact_clock_labels
 from software.plots.run_plot import load_run_plot_data, _without_startup_spikes, _duck_curve_display_start, _shift
 from software.plots.run_plot_water import load_water_flow, STATUS_COLORS, _is_wh4
 from software.plots.state_verification_plot import load_verification_data, verification_status, _segments, StateReport

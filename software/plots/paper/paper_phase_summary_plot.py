@@ -6,9 +6,9 @@ import sys
 
 # Allow running this file directly as well as with python -m.
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # repo root
 
-from software.plots.paper_style import equipment_name, paper_figure, save_paper, style_axis
+from software.plots.paper.paper_style import equipment_name, paper_figure, save_paper, style_axis
 from software.plots.phase_summary_plot import summarize_run_phases
 from matplotlib.ticker import MaxNLocator
 
