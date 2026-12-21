@@ -134,19 +134,6 @@ conformance_runs/
 # Generated runtime outputs
 # =========================
 runtime_logs/*
-!runtime_logs/README.md
-
-measurement_data/generated/*
-!measurement_data/generated/README.md
-
-measurement_data/raw/*
-!measurement_data/raw/README.md
-
-measurement_data/combined/*
-!measurement_data/combined/README.md
-
-generated_results/*
-!generated_results/README.md
 
 # =========================
 # Local Copilot instructions
@@ -157,5 +144,9 @@ generated_results/*
 # Private station identity, calibration, and backups
 /saved_data/private/
 /saved_data/equipment/*.json.save
+/saved_data/calibration/*.json.save
 /saved_data/equipment/*.tmp
 *.swp
+
+# Personal working copy of the master schedule workbook
+/software/schedules/conformance_test_schedule_MY_COPY.xlsx
