@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from software.gui.run_data import CsvTail, RunData, load_run, parse_timestamp
+from software.reporting.run_data import CsvTail, RunData, load_run, parse_timestamp
 from software.monitoring.water_draw_monitor import CSV_COLUMNS as WATER_COLUMNS
 from software.monitoring.wh_power_monitor import CSV_COLUMNS as POWER_COLUMNS
 

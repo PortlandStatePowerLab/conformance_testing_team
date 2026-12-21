@@ -22,7 +22,7 @@ from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
 
 from software.common.paths import SOFTWARE_DIRECTORY
-from software.gui.run_data import RunData
+from software.reporting.run_data import RunData
 from software.scheduling.schedule_parser import load_schedule
 
 

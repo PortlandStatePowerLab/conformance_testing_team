@@ -39,8 +39,8 @@ from software.gui.run_control import (
     request_current_run_stop,
     run_is_active,
 )
-from software.gui.run_data import load_run
-from software.gui.run_results import DOWNLOAD_TYPES, list_runs, run_directory as saved_run_directory, run_file, run_files
+from software.reporting.run_data import load_run
+from software.reporting.run_results import DOWNLOAD_TYPES, list_runs, run_directory as saved_run_directory, run_file, run_files
 from software.gui.schedule_files import (
     friendly_schedule_name,
     load_schedule_rows,

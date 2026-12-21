@@ -10,7 +10,7 @@ import csv
 from pathlib import Path
 from typing import Any
 
-from software.gui.run_data import parse_timestamp
+from software.reporting.run_data import parse_timestamp
 
 RUN_MARKER_FILES = ("orchestrator_events.csv", "power.csv", "cta_events.csv")
 DOWNLOAD_TYPES = {
