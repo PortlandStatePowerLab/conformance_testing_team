@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import math
 import os
@@ -12,15 +13,17 @@ import socket
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import IO, Any, Iterator
 
 # Allow running this file directly as well as with python -m.
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # repo root
 
 from software.cta.cta_operational_states import CUT_IN_STATES_BY_ACTION
+from software.reporting.conformance_report import generate_conformance_report
 from software.scheduling.schedule_compiler import compile_cta_schedule
 from software.scheduling.schedule_parser import (
     CUT_IN_RECOVERY_TIMEOUT_SECONDS,
@@ -44,7 +47,7 @@ from software.runtime.first_cut_out_release import (
 )
 from software.runtime.power_csv_reader import PowerCsvReader
 
-from software.common.pacific_time import pacific_timestamp
+from software.common.pacific_time import pacific_filename_timestamp, pacific_timestamp
 from software.common.paths import (
     CONFORMANCE_REPOSITORY,
     DEFAULT_CALIBRATION_DIRECTORY,
@@ -61,31 +64,389 @@ from software.common.paths import (
 from software.station.equipment_metadata import FHR_ELEMENT_RELEASE_FIELD, fhr_release_on_element_cut_out
 from software.station.station_identity import station_results_directory
 
-from software.cta.cta_event_log import CTA_OUTCOME_LABELS, CtaEventReader, _cta_communication_warnings
-from software.reporting.final_outputs import generate_final_outputs
-from software.runtime.cut_in_tracker import CutInStateTracker
-from software.runtime.processes import (
-    ManagedProcess,
-    start_process,
-    stop_process,
-    wait_for_power_ready,
-)
-from software.runtime.progress import ProgressReporter, _write_gui_stage, schedule_summary
-from software.runtime.result_publishing import publish_run_results
-from software.runtime.run_folder import (
-    RunEventLogger,
-    _archive_station_calibration,
-    _archive_station_equipment,
-    _create_run_directory,
-    safe_identifier,
-    utc_now,
-)
-
 
 DEFAULT_PRESTART_SECONDS = 15.0
+DEFAULT_GIT_PUSH_RETRIES = 5
+DEFAULT_GIT_TIMEOUT_SECONDS = 60.0
+GUI_STAGE_PATH_ENV = "CONFORMANCE_GUI_STAGE_PATH"
+GUI_PROGRESS_FILENAME = "runner_progress.json"
+GUI_PROGRESS_INTERVAL_SECONDS = 5.0
 # DOE first-hour rating without internal tank sensors: the first draw starts
 # 5 minutes after the cut-out that follows the preconditioning (Cut-in) draw.
 FHR_FIRST_DRAW_DELAY_SECONDS = 5 * 60
+
+
+def _archive_station_equipment(
+    run_directory: Path,
+    *,
+    hostname: str | None = None,
+    equipment_directory: Path = DEFAULT_EQUIPMENT_DIRECTORY,
+) -> Path | None:
+    """Save only the public equipment fields in a new run."""
+    active_hostname = hostname or socket.gethostname()
+    try:
+        from software.station.station_identity import station_number
+
+        number = station_number(active_hostname)
+    except ValueError:
+        return None
+    source = equipment_directory / f"WH-station{number}.json"
+    if not source.is_file():
+        return None
+    from software.station.equipment_metadata import generate_public_equipment
+
+    public_directory = (
+        equipment_directory.parent.parent / "equipment"
+        if equipment_directory.parent.name == "private"
+        else equipment_directory.parent / "public_equipment"
+    )
+    snapshot = generate_public_equipment(source, public_directory)
+    destination = run_directory / "equipment.json"
+    destination.write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
+    return destination
+
+
+def _archive_station_calibration(
+    run_directory: Path,
+    *,
+    hostname: str | None = None,
+    calibration_directory: Path = DEFAULT_CALIBRATION_DIRECTORY,
+) -> Path | None:
+    """Save public calibration values while keeping the local record private."""
+    active_hostname = hostname or socket.gethostname()
+    try:
+        from software.station.station_identity import station_number
+
+        number = station_number(active_hostname)
+    except ValueError:
+        return None
+    source = calibration_directory / f"WH-station{number}.json"
+    if not source.is_file():
+        return None
+    from software.station.calibration_metadata import public_calibration_snapshot
+
+    calibration = json.loads(source.read_text(encoding="utf-8"))
+    if not isinstance(calibration, dict):
+        raise ValueError("station calibration JSON must contain an object")
+    equipment_path = run_directory / "equipment.json"
+    equipment = (
+        json.loads(equipment_path.read_text(encoding="utf-8"))
+        if equipment_path.is_file() else None
+    )
+    snapshot = public_calibration_snapshot(calibration, equipment)
+    destination = run_directory / "station_calibration.json"
+    destination.write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
+    return destination
+
+
+def _write_gui_stage(state: str, message: str, **details: Any) -> None:
+    """Publish an optional GUI lifecycle marker without coupling to the GUI."""
+    configured = os.environ.get(GUI_STAGE_PATH_ENV)
+    if not configured:
+        return
+    path = Path(configured)
+    temporary = path.with_suffix(".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(
+            json.dumps({"state": state, "message": message, **details}) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary, path)
+    except OSError as exc:
+        print(f"GUI_STAGE_WARNING {exc}", file=sys.stderr)
+        temporary.unlink(missing_ok=True)
+
+
+def _write_gui_progress(progress: dict[str, Any]) -> None:
+    """Publish schedule progress next to the GUI stage file, if the GUI launched this run.
+
+    Progress has its own file so frequent updates never replace stage messages.
+    """
+    configured = os.environ.get(GUI_STAGE_PATH_ENV)
+    if not configured:
+        return
+    path = Path(configured).with_name(GUI_PROGRESS_FILENAME)
+    temporary = path.with_suffix(".tmp")
+    try:
+        temporary.write_text(
+            json.dumps({**progress, "updated_at": pacific_timestamp()}) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary, path)
+    except OSError as exc:
+        print(f"GUI_PROGRESS_WARNING {exc}", file=sys.stderr)
+        temporary.unlink(missing_ok=True)
+
+
+def _cta_communication_warnings(run_directory: Path) -> list[str]:
+    """Return concise CTA NAK warnings for a failed GUI run."""
+    path = run_directory / "cta_events.csv"
+    if not path.is_file():
+        return []
+    warnings: list[str] = []
+    try:
+        with path.open("r", encoding="utf-8", newline="") as handle:
+            for row in csv.DictReader(handle):
+                if row.get("event") not in {"link_nak", "application_nak"}:
+                    continue
+                layer = (
+                    "Link NAK" if row["event"] == "link_nak" else "Application NAK"
+                )
+                command = row.get("command") or "unknown command"
+                reason = row.get("nak_reason") or "No reason given"
+                warnings.append(f"{layer} for {command}: {reason}")
+    except (OSError, csv.Error):
+        return []
+    return warnings
+
+
+def _run_git(
+    repository: Path,
+    arguments: list[str],
+    *,
+    timeout_seconds: float = DEFAULT_GIT_TIMEOUT_SECONDS,
+) -> subprocess.CompletedProcess[str]:
+    """Run Git without allowing an unattended test station to prompt."""
+    environment = os.environ.copy()
+    environment["GIT_TERMINAL_PROMPT"] = "0"
+    return subprocess.run(
+        ["git", *arguments],
+        cwd=repository,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=timeout_seconds,
+        check=False,
+    )
+
+
+def publish_run_results(
+    run_directory: Path,
+    test_name: str,
+    *,
+    repository: Path = DEFAULT_RESULTS_ROOT,
+    remote: str = "origin",
+    branch: str = "main",
+    push_retries: int = DEFAULT_GIT_PUSH_RETRIES,
+) -> bool:
+    """Commit one run and publish it, retrying concurrent station pushes."""
+    from software.station.station_identity import station_number
+
+    repository = repository.resolve()
+    run_directory = run_directory.resolve()
+    try:
+        run_path = run_directory.relative_to(repository)
+        number = station_number()
+    except ValueError as exc:
+        print(f"GIT_PUBLISH_ERROR {exc}", file=sys.stderr)
+        return False
+
+    pathspec = run_path.as_posix()
+    try:
+        top_level = _run_git(repository, ["rev-parse", "--show-toplevel"])
+        if top_level.returncode != 0:
+            raise RuntimeError(top_level.stderr.strip() or top_level.stdout.strip())
+        resolved_top_level = Path(top_level.stdout.strip()).resolve()
+        if resolved_top_level != repository:
+            raise RuntimeError(
+                f"{repository} is not the root of the conformance-runs Git repository"
+            )
+
+        added = _run_git(repository, ["add", "--", pathspec])
+        if added.returncode != 0:
+            raise RuntimeError(added.stderr.strip() or added.stdout.strip())
+
+        committed = _run_git(
+            repository,
+            [
+                "commit",
+                "--only",
+                "-m",
+                f"{test_name} run WH-{number}",
+                "--",
+                pathspec,
+            ],
+        )
+        if committed.returncode != 0:
+            output = f"{committed.stdout}\n{committed.stderr}".lower()
+            if "nothing to commit" in output:
+                print(f"GIT_PUBLISH_SKIPPED no changes in {pathspec}")
+                return True
+            raise RuntimeError(committed.stderr.strip() or committed.stdout.strip())
+
+        for attempt in range(1, push_retries + 1):
+            pulled = _run_git(
+                repository,
+                ["pull", "--rebase", "--autostash", remote, branch],
+            )
+            if pulled.returncode != 0:
+                raise RuntimeError(pulled.stderr.strip() or pulled.stdout.strip())
+
+            pushed = _run_git(repository, ["push", remote, branch])
+            if pushed.returncode == 0:
+                print(f"GIT_PUBLISH_COMPLETE {pathspec}")
+                return True
+            if attempt < push_retries:
+                print(
+                    f"GIT_PUSH_RETRY attempt {attempt + 1} of {push_retries}",
+                    file=sys.stderr,
+                )
+
+        raise RuntimeError(pushed.stderr.strip() or pushed.stdout.strip())
+    except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
+        print(
+            f"GIT_PUBLISH_ERROR results remain saved locally: {exc}",
+            file=sys.stderr,
+        )
+        return False
+
+
+def _generate_energy_take_plot(run_directory: Path) -> Path | None:
+    from software.plots.run_plot import plot_run
+
+    return plot_run(
+        run_directory,
+        output_path=run_directory / "energy_take_power.png",
+    )[1]
+
+
+def _generate_energy_take_water_plot(run_directory: Path) -> Path | None:
+    from software.plots.run_plot_water import plot_run_with_water
+
+    return plot_run_with_water(
+        run_directory,
+        output_path=run_directory / "energy_take_power_water.png",
+    )[1]
+
+
+def _has_recorded_water_flow(run_directory: Path) -> bool:
+    """Select the water plot only when raw draw data records positive flow."""
+    for path in run_directory.glob("water_draw_*.csv"):
+        with path.open(encoding="utf-8-sig", newline="") as handle:
+            for row in csv.DictReader(handle):
+                try:
+                    flow = float(row.get("flow_gpm", ""))
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(flow) and flow > 0:
+                    return True
+    return False
+
+
+def _generate_selected_energy_take_plot(run_directory: Path) -> Path | None:
+    if _has_recorded_water_flow(run_directory):
+        return _generate_energy_take_water_plot(run_directory)
+    return _generate_energy_take_plot(run_directory)
+
+
+def _generate_state_verification_plot(run_directory: Path) -> Path | None:
+    from software.plots.state_verification_plot import plot_state_verification
+
+    return plot_state_verification(
+        run_directory,
+        output_path=run_directory / "operational_state_verification.png",
+    )[1]
+
+
+def _generate_temperature_power_water_plot(run_directory: Path) -> Path | None:
+    if not _has_recorded_water_flow(run_directory):
+        return None
+
+    from software.plots.generate_temperature_power_water_plot import generate, load_hot_temperature
+
+    if not load_hot_temperature(run_directory):
+        return None
+    return generate(run_directory, output_path=run_directory / "temperature_power_water.png")
+
+
+def _generate_phase_summary(run_directory: Path) -> Path | None:
+    from software.plots.phase_summary_plot import plot_phase_summary
+
+    return plot_phase_summary(
+        run_directory,
+        output_path=run_directory / "phase_summary.png",
+    )[1]
+
+
+def _generate_water_draw_temperature_plot(run_directory: Path) -> Path | None:
+    from software.plots.water_draw_temperature import generate, load_draws
+
+    if not load_draws(run_directory):
+        return None
+    return generate(run_directory)
+
+
+def _generate_event_timeline(run_directory: Path) -> Path | None:
+    from software.reporting.event_timeline import plot_event_timeline
+
+    return plot_event_timeline(
+        run_directory,
+        output_path=run_directory / "event_timeline.png",
+        csv_output_path=run_directory / "event_timeline.csv",
+    )[1]
+
+
+def generate_final_outputs(
+    run_directory: Path,
+    *,
+    output_stream: IO[str] | None = None,
+    error_stream: IO[str] | None = None,
+) -> None:
+    """Generate independent report artifacts after all run files are closed."""
+    output_stream = output_stream or sys.stdout
+    error_stream = error_stream or sys.stderr
+    tasks = (
+        ("CONFORMANCE_REPORT", lambda: generate_conformance_report(run_directory)),
+        (
+            "ENERGY_TAKE_PLOT",
+            lambda: _generate_selected_energy_take_plot(run_directory),
+        ),
+        (
+            "TEMPERATURE_POWER_WATER_PLOT",
+            lambda: _generate_temperature_power_water_plot(run_directory),
+        ),
+        (
+            "WATER_DRAW_TEMPERATURE_PLOT",
+            lambda: _generate_water_draw_temperature_plot(run_directory),
+        ),
+        (
+            "STATE_VERIFICATION_PLOT",
+            lambda: _generate_state_verification_plot(run_directory),
+        ),
+        (
+            "PHASE_SUMMARY",
+            lambda: _generate_phase_summary(run_directory),
+        ),
+        (
+            "EVENT_TIMELINE",
+            lambda: _generate_event_timeline(run_directory),
+        ),
+    )
+    for label, generate in tasks:
+        try:
+            path = generate()
+            print(f"{label} {path}" if path is not None else f"{label}_SKIPPED no data",
+                  file=output_stream, flush=True)
+        except Exception as artifact_error:
+            print(
+                f"{label}_ERROR {type(artifact_error).__name__}: {artifact_error}",
+                file=error_stream,
+                flush=True,
+            )
+
+RUN_EVENT_COLUMNS = (
+    "timestamp_pacific",
+    "test_elapsed_seconds",
+    "event_id",
+    "event",
+    "status",
+    "details",
+)
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def finite_positive(value: str) -> float:
@@ -93,6 +454,467 @@ def finite_positive(value: str) -> float:
     if not parsed > 0 or parsed == float("inf"):
         raise argparse.ArgumentTypeError("must be a finite number greater than zero")
     return parsed
+
+
+def safe_identifier(value: str) -> str:
+    sanitized = "".join(
+        character if character.isalnum() or character in "-_" else "_"
+        for character in value
+    ).strip("_")
+    if not sanitized:
+        raise argparse.ArgumentTypeError("must contain a letter or number")
+    return sanitized
+
+
+def schedule_summary(events: list[ScheduleEvent]) -> dict[str, Any]:
+    test_end = next(
+        event
+        for event in events
+        if event.event_type == "test" and event.action == "end"
+    )
+    return {
+        "enabled_events": len(events),
+        "cta_events": sum(event.event_type == "cta" for event in events),
+        "water_draws": sum(event.event_type == "water_draw" for event in events),
+        "duration_seconds": test_end.offset_seconds,
+        "dependent_end": test_end.dependent_end,
+        "duration_estimated": test_end.dependent_end,
+    }
+
+
+def clock_text(seconds: float) -> str:
+    """Format a nonnegative duration as HH:MM:SS."""
+    total_seconds = max(0, int(math.ceil(seconds)))
+    hours, remainder = divmod(total_seconds, 3600)
+    minutes, remaining_seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{remaining_seconds:02d}"
+
+
+def progress_fields(events: list[ScheduleEvent], elapsed_seconds: float) -> dict[str, Any]:
+    """Return schedule progress values shared by the terminal line and the GUI."""
+    test_end = next(
+        event
+        for event in events
+        if event.event_type == "test" and event.action == "end"
+    )
+    duration = test_end.offset_seconds
+    effective_elapsed = min(max(elapsed_seconds, 0.0), float(duration))
+    phase = events[0].phase or "unspecified"
+    for event in events:
+        if not event.dependent_end and event.offset_seconds <= elapsed_seconds and event.phase:
+            phase = event.phase
+    next_event = next(
+        (event for event in events if event.offset_seconds > elapsed_seconds),
+        None,
+    )
+    return {
+        "percent": 100.0 if duration == 0 else effective_elapsed / duration * 100.0,
+        "elapsed_seconds": effective_elapsed,
+        "remaining_seconds": duration - effective_elapsed,
+        "remaining_is_estimate": test_end.dependent_end,
+        "phase": phase,
+        "next_event_id": None if next_event is None else next_event.event_id,
+        "next_event_in_seconds": None if next_event is None else next_event.offset_seconds - elapsed_seconds,
+    }
+
+
+def progress_text(
+    events: list[ScheduleEvent],
+    elapsed_seconds: float,
+    *,
+    status: str = "running",
+    bar_width: int = 20,
+) -> str:
+    """Build one human-readable progress line for a validated schedule."""
+    progress = progress_fields(events, elapsed_seconds)
+    percentage = progress["percent"]
+    completed_cells = min(bar_width, max(0, int(percentage / 100.0 * bar_width)))
+    bar_text = f"[{'#' * completed_cells}{'-' * (bar_width - completed_cells)}] {percentage:5.1f}%"
+    if progress["next_event_id"] is None:
+        next_text = "none"
+    else:
+        next_text = f"{progress['next_event_id']} in {clock_text(progress['next_event_in_seconds'])}"
+
+    fields = [
+        bar_text,
+        f"elapsed {clock_text(progress['elapsed_seconds'])}",
+        f"{'estimated ' if progress['remaining_is_estimate'] else ''}remaining {clock_text(progress['remaining_seconds'])}",
+        f"phase {progress['phase']}",
+        f"next {next_text}",
+        f"status {status}",
+    ]
+    if elapsed_seconds < 0:
+        fields.insert(1, f"starts in {clock_text(-elapsed_seconds)}")
+    return " | ".join(fields)
+
+
+class ProgressReporter:
+    """Render live terminal progress without flooding redirected output."""
+
+    _GREEN = "\x1b[32m"
+    _RESET_COLOR = "\x1b[0m"
+
+    def __init__(
+        self,
+        events: list[ScheduleEvent],
+        *,
+        stream: IO[str] | None = None,
+    ) -> None:
+        self._events = events
+        self._stream = stream or sys.stdout
+        self._interactive = bool(self._stream.isatty())
+        self._minimum_interval = 1.0 if self._interactive else 60.0
+        self._last_update = float("-inf")
+        self._last_gui_update = float("-inf")
+        self._finished = False
+
+    def update(
+        self,
+        elapsed_seconds: float,
+        *,
+        status: str = "running",
+        force: bool = False,
+    ) -> None:
+        now = time.monotonic()
+        # The GUI Live page gets progress every few seconds, independent of the
+        # terminal line (which is written only once a minute when redirected).
+        if force or now - self._last_gui_update >= GUI_PROGRESS_INTERVAL_SECONDS:
+            _write_gui_progress({**progress_fields(self._events, elapsed_seconds), "status": status})
+            self._last_gui_update = now
+        if not force and now - self._last_update < self._minimum_interval:
+            return
+        line = progress_text(self._events, elapsed_seconds, status=status)
+        if self._interactive:
+            terminal_width = shutil.get_terminal_size(fallback=(80, 24)).columns
+            # Leave the final terminal column unused so an exact-width line
+            # cannot wrap when the cursor reaches the right edge.
+            available_width = max(1, terminal_width - 1)
+            fitted = line[:available_width]
+            self._stream.write(
+                "\r\x1b[2K" + self._GREEN + fitted + self._RESET_COLOR
+            )
+        else:
+            self._stream.write(line + "\n")
+        self._stream.flush()
+        self._last_update = now
+
+    def finish(self, elapsed_seconds: float, status: str) -> None:
+        if self._finished:
+            return
+        self.update(elapsed_seconds, status=status, force=True)
+        if self._interactive:
+            self._stream.write("\n")
+            self._stream.flush()
+        self._finished = True
+
+
+class RunEventLogger:
+    def __init__(self, path: Path, start_monotonic: float) -> None:
+        self._start_monotonic = start_monotonic
+        self._handle = path.open("x", encoding="utf-8", newline="")
+        self._writer = csv.DictWriter(self._handle, fieldnames=RUN_EVENT_COLUMNS)
+        self._writer.writeheader()
+        self._handle.flush()
+
+    def record(
+        self,
+        event: str,
+        status: str,
+        *,
+        event_id: str = "",
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        self._writer.writerow(
+            {
+                "timestamp_pacific": pacific_timestamp(),
+                "test_elapsed_seconds": f"{time.monotonic() - self._start_monotonic:.3f}",
+                "event_id": event_id,
+                "event": event,
+                "status": status,
+                "details": json.dumps(details or {}, separators=(",", ":")),
+            }
+        )
+        self._handle.flush()
+
+    def close(self) -> None:
+        self._handle.close()
+
+
+@dataclass
+class ManagedProcess:
+    name: str
+    process: subprocess.Popen[str]
+    log_handle: IO[str]
+    event_id: str = ""
+
+    def close_log(self) -> None:
+        self.log_handle.close()
+
+
+@dataclass(frozen=True)
+class CtaLogUpdate:
+    event: str
+    event_id: str
+    command: str
+    result: str
+    operational_state: int | None
+    nak_reason: str = ""
+    execution: str = ""
+
+    def outcome_label(self) -> str:
+        if not self.execution:
+            return CTA_OUTCOME_LABELS.get(self.result, "failed")
+        label = CTA_COMMAND_LABELS.get(self.result, CTA_OUTCOME_LABELS.get(self.result, "failed"))
+        if self.execution == "application_error":
+            label = f"application error ({self.result.replace('_', ' ')})"
+        if self.result in {"nak", "application_nak"} and self.nak_reason:
+            return f"{label} ({self.nak_reason})"
+        return label
+
+
+CTA_OUTCOME_LABELS = {
+    "ok": "acknowledged",
+    "nak": "rejected (NAK)",
+    "timeout": "timed out",
+    "no_ack_received": "received no acknowledgment",
+}
+
+
+CTA_COMMAND_LABELS = {
+    "nak": "rejected at the link layer",
+    "application_nak": "rejected by the application",
+    "timeout": "application reply timed out, execution unknown",
+    "no_ack_received": "no Link ACK, execution unknown",
+    "invalid_response": "invalid reply, execution unknown",
+    "serial_disconnected": "serial connection lost, execution unknown",
+    "bad_crc": "checksum error during response wait, execution unknown",
+    "send_error": "transmission failed or incomplete, execution unknown",
+    "error": "controller error, execution unknown",
+    "reboot_pending": "reboot pending, execution unknown",
+    "payload_not_negotiated": "not sent (payload negotiation incomplete)",
+    "payload_too_large": "not sent (payload too large)",
+    "message_type_unsupported": "not sent (unsupported message type)",
+    "invalid_command": "not sent (invalid command)",
+}
+
+
+class CtaEventReader:
+    """Return newly appended CTA event-log rows without polling the CTA device."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._identity: tuple[int, int] | None = None
+        self._offset = 0
+        self._tail = b""
+        self._header: list[str] | None = None
+
+    @staticmethod
+    def _lines(stream: IO[bytes], end: int) -> Iterator[str]:
+        # A normal iterator EOF lets csv accept an unfinished quoted field.
+        # Signal a temporary boundary instead, even inside a multiline row.
+        while True:
+            start = stream.tell()
+            if start >= end:
+                break
+            line = stream.readline(end - start)
+            if not line.endswith(b"\n"):
+                break
+            yield line.decode("utf-8-sig" if start == 0 else "utf-8")
+        raise EOFError
+
+    def read_new(self) -> list[CtaLogUpdate]:
+        try:
+            stream = self.path.open("rb")
+        except FileNotFoundError:
+            return []
+        with stream:
+            info = os.fstat(stream.fileno())
+            identity = (info.st_dev, info.st_ino)
+            offset, header = self._offset, self._header
+            # A truncate and rewrite can pass the old offset between polls.
+            if identity == self._identity and info.st_size >= offset:
+                stream.seek(offset - len(self._tail))
+                if stream.read(len(self._tail)) != self._tail:
+                    offset, header = 0, None
+                elif info.st_size == offset:
+                    return []
+            else:
+                offset, header = 0, None
+            stream.seek(offset)
+            rows = csv.DictReader(self._lines(stream, info.st_size), fieldnames=header)
+            updates: list[CtaLogUpdate] = []
+            try:
+                if header is None:
+                    header = rows.fieldnames
+                    offset = stream.tell()
+                for row in rows:
+                    updates.append(self._update(row))
+                    offset = stream.tell()
+            except EOFError:
+                pass  # Resume at the last complete record on the next poll.
+            tail_size = min(offset, 128)
+            stream.seek(offset - tail_size)
+            self._tail = stream.read(tail_size)
+            self._identity, self._offset, self._header = identity, offset, header
+            return updates
+
+    @staticmethod
+    def _update(row: dict[str, str]) -> CtaLogUpdate:
+        state_text = (row.get("operational_state") or "").strip()
+        try:
+            state = int(state_text) if state_text else None
+        except ValueError:
+            state = None
+        return CtaLogUpdate(
+            event=(row.get("event") or "").strip(),
+            event_id=(row.get("event_id") or "").strip(),
+            command=(row.get("command") or "").strip(),
+            result=(row.get("result") or "").strip().lower(),
+            operational_state=state,
+            nak_reason=(row.get("nak_reason") or "").strip(),
+            execution=next(
+                (field.partition("=")[2] for field in (row.get("details") or "").split()
+                 if field.startswith("execution=")), ""
+            ),
+        )
+
+
+class CutInStateError(RuntimeError):
+    """Raised when Cut-in OpState tolerance is exhausted."""
+
+
+class CutInStateTracker:
+    FAILURE_LIMIT = 3
+
+    def __init__(self, *, cut_in_state: int, cut_out_state: int) -> None:
+        self.cut_in_state = cut_in_state
+        self.cut_out_state = cut_out_state
+        self.phase = "waiting_for_cta"
+        self.consecutive_fives = 0
+        self.consecutive_read_failures = 0
+        self.consecutive_unexpected = 0
+
+    def cta_completed(self) -> None:
+        if self.phase == "waiting_for_cta":
+            self.phase = "waiting_for_initial_cut_out"
+
+    def read_failed(self) -> None:
+        if self.phase in {"waiting_for_cta", "complete"}:
+            return
+        self.consecutive_read_failures += 1
+        if self.consecutive_read_failures >= self.FAILURE_LIMIT:
+            raise CutInStateError("three consecutive OpState read failures")
+
+    def observe(self, state: int) -> str | None:
+        if self.phase in {"waiting_for_cta", "complete"}:
+            return None
+        self.consecutive_read_failures = 0
+        if state == 5:
+            self.consecutive_fives += 1
+            self.consecutive_unexpected = 0
+            if self.consecutive_fives >= self.FAILURE_LIMIT:
+                raise CutInStateError("three consecutive OpState 5 readings")
+            return None
+
+        self.consecutive_fives = 0
+        target = (
+            self.cut_out_state
+            if self.phase in {"waiting_for_initial_cut_out", "recovering_to_cut_out"}
+            else self.cut_in_state
+        )
+        hold_states = {
+            "waiting_for_initial_cut_out": {0, 1, self.cut_in_state},
+            "drawing_to_cut_in": {self.cut_out_state},
+            "recovering_to_cut_out": {self.cut_in_state},
+        }[self.phase]
+        if state == target:
+            self.consecutive_unexpected = 0
+            if self.phase == "waiting_for_initial_cut_out":
+                self.phase = "drawing_to_cut_in"
+                return "start_draw"
+            if self.phase == "drawing_to_cut_in":
+                self.phase = "recovering_to_cut_out"
+                return "stop_draw"
+            self.phase = "complete"
+            return "complete"
+        if state in hold_states:
+            self.consecutive_unexpected = 0
+            return None
+
+        self.consecutive_unexpected += 1
+        if self.consecutive_unexpected >= self.FAILURE_LIMIT:
+            raise CutInStateError("three consecutive unexpected OpState readings")
+        return None
+
+
+def start_process(
+    name: str,
+    command: list[str],
+    *,
+    log_path: Path,
+    cwd: Path,
+    environment: dict[str, str] | None = None,
+    stdin_pipe: bool = False,
+    event_id: str = "",
+) -> ManagedProcess:
+    log_handle = log_path.open("x", encoding="utf-8", buffering=1)
+    try:
+        process = subprocess.Popen(
+            command,
+            cwd=cwd,
+            env=environment,
+            stdin=subprocess.PIPE if stdin_pipe else subprocess.DEVNULL,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            start_new_session=True,
+        )
+    except BaseException:
+        log_handle.close()
+        raise
+    return ManagedProcess(name, process, log_handle, event_id)
+
+
+def wait_for_power_ready(
+    process: ManagedProcess,
+    output_csv: Path,
+    *,
+    timeout_seconds: float,
+) -> None:
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        return_code = process.process.poll()
+        if return_code is not None:
+            raise RuntimeError(
+                f"power monitor exited before ready with code {return_code}"
+            )
+        if output_csv.exists() and output_csv.stat().st_size > 0:
+            return
+        time.sleep(0.1)
+    raise TimeoutError("power monitor did not create its CSV before startup timeout")
+
+
+def stop_process(
+    managed: ManagedProcess,
+    *,
+    timeout_seconds: float,
+    logger: RunEventLogger,
+) -> None:
+    if managed.process.poll() is None:
+        managed.process.terminate()
+        try:
+            managed.process.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            logger.record(
+                "process_kill",
+                "forced",
+                event_id=managed.event_id,
+                details={"process": managed.name},
+            )
+            managed.process.kill()
+            managed.process.wait(timeout=5)
+    managed.close_log()
 
 
 def stop_water_draw_at_test_end(
@@ -178,6 +1000,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="save results locally without committing and pushing them to GitHub",
     )
     return parser
+
+
+def _create_run_directory(
+    results_root: Path,
+    requested_id: str | None,
+    master_schedule: Path,
+) -> Path:
+    schedule_name = safe_identifier(master_schedule.stem)
+    run_id = requested_id or f"{schedule_name}_{pacific_filename_timestamp()}"
+    run_directory = (results_root / run_id).resolve()
+    run_directory.mkdir(parents=True, exist_ok=False)
+    return run_directory
 
 
 def _launch_water_draw(
