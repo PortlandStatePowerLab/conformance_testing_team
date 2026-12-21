@@ -1,6 +1,8 @@
 import csv
 import io
+import itertools
 import json
+import math
 import tempfile
 import threading
 import unittest
@@ -14,14 +16,252 @@ from software.sensors.sensor_conversion_math import (
     adc_counts_to_voltage,
 )
 from software.sensors import SensorSnapshot
+from software.monitoring import water_draw_monitor
 from software.monitoring.water_draw_monitor import (
+    EXIT_LOW_FLOW,
+    EXIT_MAX_RUNTIME,
+    EXIT_SENSOR_ERROR,
     EXIT_SUCCESS,
+    EXIT_TERMINATED,
     build_parser,
     integrate_volume_gallons,
     run_draw,
     temperature_arm_threshold_f,
     validate_draw_arguments,
 )
+
+
+SNAPSHOT_BASE = dict(
+    hot_raw_counts=100, cold_raw_counts=200, flow_raw_counts=300,
+    ambient_raw_counts=400, hot_temp_c=50.0, cold_temp_c=20.0,
+    cold_temp_f=68.0, ambient_temp_c=22.0, ambient_temp_f=71.6,
+)
+
+
+def make_snapshot(hot_temp_f=120.0, flow_gpm=1.0):
+    return SensorSnapshot(hot_temp_f=hot_temp_f, flow_gpm=flow_gpm, **SNAPSHOT_BASE)
+
+
+class FakeClock:
+    """time.monotonic stand-in returning 0.0, 0.5, 1.0, ... on successive calls."""
+
+    def __init__(self, step=0.5):
+        self.now = -step
+        self.step = step
+
+    def __call__(self):
+        self.now += self.step
+        return self.now
+
+
+def simulate_draw(arguments, readings, *, stop_after_checks=None,
+                  valve_cleanup_error=None, session_close_error=None):
+    """Run run_draw against fakes; readings are snapshots or exceptions to raise.
+
+    Returns a namespace with result (or raised exception), stdout lines,
+    CSV rows, the fake valve and the fake sensor session.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / "draw.csv"
+        args = build_parser().parse_args(
+            ["--event-id", "draw_1", *arguments, "--output-csv", str(output)]
+        )
+        valve = Mock()
+        if valve_cleanup_error is not None:
+            valve.cleanup.side_effect = valve_cleanup_error
+        pending = list(readings)
+
+        def next_reading():
+            reading = pending.pop(0)
+            if isinstance(reading, BaseException):
+                raise reading
+            return reading
+
+        reader = Mock()
+        reader.get_sensor_snapshot.side_effect = next_reading
+        session = SimpleNamespace(reader=reader, close=Mock(side_effect=session_close_error))
+        stop_event = Mock()
+        checks = itertools.count()
+        stop_event.is_set.side_effect = lambda: (
+            stop_after_checks is not None and next(checks) >= stop_after_checks
+        )
+        stdout = io.StringIO()
+        error = None
+        result = None
+        with (
+            patch.object(water_draw_monitor, "build_gpio_valve", return_value=valve),
+            patch.object(water_draw_monitor, "build_station_sensor_session", return_value=session),
+            patch.object(water_draw_monitor.time, "monotonic", FakeClock()),
+            patch.object(water_draw_monitor, "pacific_timestamp", return_value="TS"),
+            redirect_stdout(stdout),
+        ):
+            try:
+                result = run_draw(args, stop_event)
+            except BaseException as raised:  # noqa: BLE001 - recorded for assertions
+                error = raised
+        with output.open("r", encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+    lines = stdout.getvalue().splitlines()
+    return SimpleNamespace(
+        result=result, error=error, lines=lines, rows=rows, valve=valve,
+        session=session, stopped=_protocol_payload(lines, "WATER_DRAW_STOPPED"),
+    )
+
+
+def _protocol_payload(lines, prefix):
+    for line in lines:
+        if line.startswith(prefix + " "):
+            return json.loads(line.split(" ", 1)[1])
+    return None
+
+
+TEMP_DROP_ARGUMENTS = [
+    "--draw-type", "temp_drop", "--temp-set-f", "125", "--temp-drop-f", "15",
+    "--max-run-minutes", "60", "--enable-output",
+]
+
+
+class WaterDrawCharacterizationTests(unittest.TestCase):
+    """Pin stop reasons, exit codes and protocol lines for each draw type."""
+
+    def test_volume_draw_reports_ready_open_and_stopped_lines_verbatim(self):
+        outcome = simulate_draw(["--target-gal", "0.1", "--enable-output"], [make_snapshot()] * 20)
+        self.assertEqual(outcome.result, EXIT_SUCCESS)
+        self.assertEqual(outcome.lines[0], (
+            'WATER_DRAW_READY {"event_id": "draw_1", "output_csv": "' + outcome.lines[0].split('"output_csv": "')[1].split('"')[0]
+            + '", "timestamp_pacific": "TS", "draw_type": "volume", "temp_set_f": null, '
+            '"temp_drop_f": null, "stop_rule": null, "stop_temp_f": null}'
+        ))
+        self.assertEqual(outcome.lines[1], 'WATER_DRAW_VALVE_OPEN {"event_id": "draw_1", "timestamp_pacific": "TS"}')
+        self.assertEqual(outcome.lines[2], (
+            'WATER_DRAW_STOPPED {"event_id": "draw_1", "timestamp_pacific": "TS", '
+            '"stop_reason": "target_reached", "volume_gal": 0.10833333333333332, '
+            '"final_hot_temp_f": 120.0, "peak_hot_temp_f": null, "stop_temp_f": null, '
+            '"exceeded_cutoff_in_min_run": null, "exit_code": 0}'
+        ))
+        self.assertEqual(len(outcome.lines), 3)
+        self.assertEqual([row["status"] for row in outcome.rows], ["drawing"] * 13 + ["completed"])
+        self.assertEqual(outcome.rows[-1]["valve_state"], "closed")
+        self.assertEqual(outcome.rows[-1]["draw_elapsed_seconds"], "7.000")
+        self.assertEqual(outcome.rows[-1]["accumulated_volume_gal"], "0.108333")
+        self.assertEqual(outcome.rows[0]["target_volume_gal"], "0.1")
+
+    def test_volume_draw_stops_at_max_runtime(self):
+        outcome = simulate_draw(
+            ["--target-gal", "100", "--max-run-minutes", "0.1", "--enable-output"],
+            [make_snapshot()] * 40,
+        )
+        self.assertEqual(outcome.result, EXIT_MAX_RUNTIME)
+        self.assertEqual(outcome.stopped["stop_reason"], "max_runtime")
+        self.assertEqual(outcome.rows[-1]["status"], "stopped")
+        self.assertEqual(len(outcome.rows), 12)
+
+    def test_low_flow_timeout_stops_draw_after_logging_the_sample(self):
+        outcome = simulate_draw(
+            ["--target-gal", "10", "--enable-output"],
+            [make_snapshot(flow_gpm=1.0)] * 3 + [make_snapshot(flow_gpm=0.01)] * 60,
+        )
+        self.assertEqual(outcome.result, EXIT_LOW_FLOW)
+        self.assertEqual(outcome.stopped["stop_reason"], "low_flow")
+        # 3 good samples + 40 low-flow samples; the timer starts at the first one.
+        self.assertEqual(len([row for row in outcome.rows if row["status"] == "drawing"]), 43)
+
+    def test_low_flow_timer_resets_when_flow_recovers(self):
+        readings = ([make_snapshot(flow_gpm=0.01)] * 5 + [make_snapshot()]) * 10 + [make_snapshot()] * 40
+        outcome = simulate_draw(["--target-gal", "0.3", "--enable-output"], readings)
+        self.assertEqual(outcome.result, EXIT_SUCCESS)
+        self.assertEqual(outcome.stopped["stop_reason"], "target_reached")
+
+    def test_cut_in_draw_runs_until_max_runtime(self):
+        outcome = simulate_draw(
+            ["--draw-type", "cut_in", "--max-run-minutes", "0.05", "--enable-output"],
+            [make_snapshot()] * 20,
+        )
+        self.assertEqual(outcome.result, EXIT_MAX_RUNTIME)
+        self.assertEqual(outcome.stopped["stop_reason"], "max_runtime")
+
+    def test_stop_event_terminates_draw(self):
+        outcome = simulate_draw(
+            ["--draw-type", "cut_in", "--enable-output"], [make_snapshot()] * 20,
+            stop_after_checks=4,
+        )
+        self.assertEqual(outcome.result, EXIT_TERMINATED)
+        self.assertEqual(outcome.stopped["stop_reason"], "terminated")
+        self.assertEqual(outcome.rows[-1]["status"], "stopped")
+        outcome.valve.cleanup.assert_called_once_with()
+
+    def test_temp_drop_time_limit_is_a_successful_stop(self):
+        arguments = TEMP_DROP_ARGUMENTS[:-3] + ["--max-run-minutes", "0.1", "--enable-output"]
+        outcome = simulate_draw(arguments, [make_snapshot(100.0)] * 40)
+        self.assertEqual(outcome.result, EXIT_SUCCESS)
+        self.assertEqual(outcome.stopped["stop_reason"], "time_limit_reached")
+        self.assertEqual(outcome.rows[-1]["status"], "completed")
+
+    def test_temp_drop_setpoint_rule_prints_armed_line(self):
+        readings = [make_snapshot(75.0), make_snapshot(75.0), make_snapshot(110.1)] + [make_snapshot(109.0)] * 20
+        outcome = simulate_draw(TEMP_DROP_ARGUMENTS, readings)
+        self.assertEqual(outcome.result, EXIT_SUCCESS)
+        self.assertEqual(
+            outcome.lines[2],
+            'WATER_DRAW_TEMP_ARMED {"event_id": "draw_1", "hot_temp_f": 110.1, "arm_temp_f": 110.1}',
+        )
+        self.assertEqual(outcome.stopped["stop_reason"], "temperature_threshold_reached")
+
+    def test_temp_drop_sensor_exceptions_stop_after_twenty_invalid_samples(self):
+        outcome = simulate_draw(TEMP_DROP_ARGUMENTS, [make_snapshot()] + [RuntimeError("adc")] * 25)
+        self.assertEqual(outcome.result, EXIT_SENSOR_ERROR)
+        self.assertEqual(outcome.stopped["stop_reason"], "temperature_sensor_unavailable")
+        self.assertEqual(outcome.stopped["final_hot_temp_f"], None)
+        self.assertEqual([row["status"] for row in outcome.rows], ["stopped"])
+
+    def test_temp_drop_non_finite_temperatures_count_as_invalid(self):
+        outcome = simulate_draw(TEMP_DROP_ARGUMENTS, [make_snapshot()] + [make_snapshot(math.nan)] * 25)
+        self.assertEqual(outcome.result, EXIT_SENSOR_ERROR)
+        self.assertEqual(outcome.stopped["stop_reason"], "temperature_sensor_unavailable")
+        # The twentieth invalid sample is still logged before stopping.
+        self.assertEqual(len([row for row in outcome.rows if row["status"] == "drawing"]), 20)
+
+    def test_valid_temperature_resets_invalid_sample_count(self):
+        readings = (
+            [make_snapshot()] + [RuntimeError("adc")] * 19 + [make_snapshot(120.0)]
+            + [RuntimeError("adc")] * 19 + [make_snapshot(120.0)] * 2 + [RuntimeError("adc")] * 20
+        )
+        outcome = simulate_draw(TEMP_DROP_ARGUMENTS, readings)
+        self.assertEqual(outcome.stopped["stop_reason"], "temperature_sensor_unavailable")
+        self.assertEqual(len([row for row in outcome.rows if row["status"] == "drawing"]), 3)
+
+    def test_volume_draw_sensor_error_propagates_and_closes_valve(self):
+        error = RuntimeError("adc gone")
+        outcome = simulate_draw(
+            ["--target-gal", "1", "--enable-output"], [make_snapshot(), make_snapshot(), error]
+        )
+        self.assertIs(outcome.error, error)
+        outcome.valve.cleanup.assert_called_once_with()
+        outcome.session.close.assert_called_once_with()
+        self.assertEqual(outcome.stopped["stop_reason"], "sensor_error")
+        self.assertEqual(outcome.stopped["exit_code"], EXIT_SENSOR_ERROR)
+        self.assertEqual(outcome.rows[-1]["status"], "stopped")
+        self.assertEqual(outcome.rows[-1]["valve_state"], "closed")
+
+    def test_keyboard_interrupt_still_closes_valve_and_writes_final_row(self):
+        outcome = simulate_draw(
+            ["--target-gal", "1", "--enable-output"],
+            [make_snapshot(), make_snapshot(), KeyboardInterrupt()],
+        )
+        self.assertIsInstance(outcome.error, KeyboardInterrupt)
+        outcome.valve.cleanup.assert_called_once_with()
+        outcome.session.close.assert_called_once_with()
+        self.assertEqual(outcome.rows[-1]["stop_reason"], "sensor_error")
+
+    def test_valve_cleanup_error_is_raised_after_final_row(self):
+        outcome = simulate_draw(
+            ["--target-gal", "0.05", "--enable-output"], [make_snapshot()] * 10,
+            valve_cleanup_error=OSError("gpio"), session_close_error=ValueError("socket"),
+        )
+        self.assertIsInstance(outcome.error, OSError)
+        outcome.session.close.assert_called_once_with()
+        self.assertEqual(outcome.stopped["stop_reason"], "target_reached")
+        self.assertEqual(outcome.rows[-1]["status"], "completed")
 
 
 class WaterDrawTests(unittest.TestCase):
