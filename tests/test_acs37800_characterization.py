@@ -90,9 +90,24 @@ class DriverCharacterizationTests(unittest.TestCase):
     def test_power_chip_calibration(self):
         self.assertEqual(
             driver.get_power_chip_calibration(FakeBus()),
-            {"vrms_scale_raw": 0x1234, "irms_scale_raw": -100},
+            {
+                "eeprom": {"qvo_fine": 52, "sns_fine": -503, "crs_sns": 3},
+                "shadow": {"qvo_fine": 52, "sns_fine": -375, "crs_sns": 0},
+            },
         )
         self.assertIsNone(driver.get_power_chip_calibration(FakeBus(fail=True)))
+
+    def test_power_chip_calibration_matches_station_snapshot(self):
+        # EEPROM 0x0B from WH-station1 (diagnostics_results, July 2026); the
+        # diagnostic decoded it as QVO_FINE=17, SNS_FINE=-387, CRS_SNS=4.
+        registers = {**REGISTERS, 0x0B: 0x0024FA11, 0x1B: 0x001E01FF}
+        self.assertEqual(
+            driver.get_power_chip_calibration(FakeBus(registers)),
+            {
+                "eeprom": {"qvo_fine": 17, "sns_fine": -387, "crs_sns": 4},
+                "shadow": {"qvo_fine": -1, "sns_fine": -256, "crs_sns": 3},
+            },
+        )
 
     def test_raw_measurement_values(self):
         self.assertEqual(

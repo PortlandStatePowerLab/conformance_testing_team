@@ -28,7 +28,9 @@ NOISE_FLOOR_I_AMPS     = 0.02   # Irms below this -> show 0.0
 # If you want consumed power always positive, keep POWER_ABS=True
 POWER_ABS = True
 
-# Calibration (SNS_FINE trim) registers read by get_power_chip_calibration.
+# Current-channel trim registers read by get_power_chip_calibration. Both hold
+# QVO_FINE [8:0] (signed offset trim), SNS_FINE [18:9] (signed fine gain trim)
+# and CRS_SNS [21:19] (coarse gain code); the shadow copy is what the chip uses.
 REG_EEPROM_CURRENT_TRIM = 0x0B
 REG_SHADOW_CURRENT_TRIM = 0x1B
 
@@ -175,22 +177,37 @@ def get_raw_power_register_data(bus: Any) -> Optional[dict[str, Any]]:
     }
 
 
-def get_power_chip_calibration(bus: Any) -> Optional[dict[str, int]]:
-    """Read the ACS37800 chip's internal calibration registers.
+def _sign_extend(value: int, width: int) -> int:
+    """Interpret the low ``width`` bits of value as two's complement."""
+    value &= (1 << width) - 1
+    return value - (1 << width) if value & (1 << (width - 1)) else value
 
-    Returns a dictionary containing the raw calibration values for voltage and
-    current scaling, or None if I2C read fails.
+
+def _decode_current_trim(register_value: int) -> dict[str, int]:
+    """Decode QVO_FINE, SNS_FINE and CRS_SNS from a 0x0B / 0x1B value."""
+    return {
+        "qvo_fine": _sign_extend(register_value, 9),
+        "sns_fine": _sign_extend(register_value >> 9, 10),
+        "crs_sns": (register_value >> 19) & 0b111,
+    }
+
+
+def get_power_chip_calibration(bus: Any) -> Optional[dict[str, dict[str, int]]]:
+    """Read the ACS37800 current-channel trim from EEPROM and shadow registers.
+
+    Returns ``{"eeprom": {...}, "shadow": {...}}``, each holding the signed
+    ``qvo_fine`` and ``sns_fine`` trims and the ``crs_sns`` coarse gain code,
+    or None if an I2C read fails. The shadow values are the ones in effect;
+    they differ from the EEPROM only after a volatile shadow write.
     """
-    # SNS_FINE trim (bits 18:9) in the EEPROM and shadow current-trim registers.
-    raw_calibration_register = get_32_bit_little_endian(bus, REG_EEPROM_CURRENT_TRIM)
-    raw_calibration_register2 = get_32_bit_little_endian(bus, REG_SHADOW_CURRENT_TRIM)
-
-    if raw_calibration_register is None or raw_calibration_register2 is None:
+    eeprom_value = get_32_bit_little_endian(bus, REG_EEPROM_CURRENT_TRIM)
+    shadow_value = get_32_bit_little_endian(bus, REG_SHADOW_CURRENT_TRIM)
+    if eeprom_value is None or shadow_value is None:
         return None
 
     return {
-        "vrms_scale_raw": get_integer_from_u16(raw_calibration_register),
-        "irms_scale_raw": get_integer_from_s16(raw_calibration_register >> 16),
+        "eeprom": _decode_current_trim(eeprom_value),
+        "shadow": _decode_current_trim(shadow_value),
     }
 
 
