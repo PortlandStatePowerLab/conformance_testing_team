@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 import sys
+from datetime import datetime
 from pathlib import Path
 
 
@@ -13,53 +14,29 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # repo root
 
-from software.plots.run_plot import _duck_curve_display_start, _shift, _timestamp, load_run_plot_data  # noqa: E402
+from software.plots.run_plot import _duck_curve_display_start, _shift, load_run_plot_data  # noqa: E402
 from software.plots.run_plot_water import plot_run_with_water  # noqa: E402
+from software.reporting.run_files import read_timed_values, water_draw_csv_paths  # noqa: E402
 
 
 OUTPUT_NAME = "temperature_power_water.png"
 TEMPERATURE_COLOR = "#14833b"
+MINIMUM_POWER_AXIS_MAX_KW = 0.5
+MINIMUM_FLOW_AXIS_MAX_GPM = 4.5
 
 
-def load_hot_temperature(directory: Path):
+def load_hot_temperature(directory: Path) -> list[list[tuple[datetime, float]]]:
     """Return one temperature series per draw so gaps remain unconnected."""
     series = []
-    for path in sorted(directory.glob("water_draw_*.csv")):
-        samples = []
-        with path.open("r", encoding="utf-8-sig", newline="") as handle:
-            for row in csv.DictReader(handle):
-                raw_time = row.get("timestamp_pacific", "").strip()
-                raw_temperature = row.get("hot_temp_f", "").strip()
-                if not raw_time or not raw_temperature:
-                    continue
-                try:
-                    samples.append((_timestamp(raw_time), float(raw_temperature)))
-                except ValueError:
-                    continue
+    for path in water_draw_csv_paths(directory):
+        samples = read_timed_values(path, "hot_temp_f")
         if samples:
             series.append(sorted(samples))
     return series
 
 
-def build_figure(directory: Path):
-    directory = directory.resolve()
-    data = load_run_plot_data(directory)
-    actual_start = min(data.energy[0].timestamp, data.power[0].timestamp)
-    display_start = _duck_curve_display_start(actual_start, data.phases)
-    temperatures = load_hot_temperature(directory)
-    if not temperatures:
-        raise ValueError("no valid hot-water temperature samples found")
-
-    figure, _ = plot_run_with_water(directory)
-    energy_axis = figure.axes[1]
-    power_axis = figure.axes[2]
-    water_axis = figure.axes[3]
-
-    # Hide the EnergyTake series supplied by the shared base layout.
-    for line in energy_axis.lines:
-        if line.get_label() in {"EnergyTake", "EnergyTake Change"}:
-            line.set_visible(False)
-
+def _plot_temperatures(energy_axis, temperatures, actual_start, display_start):
+    """Plot each draw's temperature on the EnergyTake axis; return the legend line."""
     temperature_line = None
     for samples in temperatures:
         times = [
@@ -77,6 +54,33 @@ def build_figure(directory: Path):
         )
         if temperature_line is None:
             temperature_line = line
+    return temperature_line
+
+
+def build_figure(directory: Path):
+    """Replace the water plot's EnergyTake series with hot-water temperature.
+
+    Raises:
+        ValueError: if no draw recorded a valid temperature.
+    """
+    directory = directory.resolve()
+    data = load_run_plot_data(directory)
+    actual_start = min(data.energy[0].timestamp, data.power[0].timestamp)
+    display_start = _duck_curve_display_start(actual_start, data.phases)
+    temperatures = load_hot_temperature(directory)
+    if not temperatures:
+        raise ValueError("no valid hot-water temperature samples found")
+
+    figure, _ = plot_run_with_water(directory)
+    energy_axis = figure.axes[1]
+    power_axis = figure.axes[2]
+    water_axis = figure.axes[3]
+
+    # Hide the EnergyTake series supplied by the shared base layout.
+    for line in energy_axis.lines:
+        if line.get_label() in {"EnergyTake", "EnergyTake Change"}:
+            line.set_visible(False)
+    temperature_line = _plot_temperatures(energy_axis, temperatures, actual_start, display_start)
 
     all_temperatures = [value for samples in temperatures for _, value in samples]
     minimum = min(all_temperatures)
@@ -92,8 +96,8 @@ def build_figure(directory: Path):
     water_line = water_axis.lines[0]
     power_maximum = max((value for line in power_axis.lines for value in line.get_ydata()), default=0.0)
     water_maximum = max((value for line in water_axis.lines for value in line.get_ydata()), default=0.0)
-    power_axis.set_ylim(0, max(0.5, power_maximum * 1.2))
-    water_axis.set_ylim(0, max(4.5, water_maximum * 1.2))
+    power_axis.set_ylim(0, max(MINIMUM_POWER_AXIS_MAX_KW, power_maximum * 1.2))
+    water_axis.set_ylim(0, max(MINIMUM_FLOW_AXIS_MAX_GPM, water_maximum * 1.2))
     energy_axis.legend(
         handles=[temperature_line, power_line, water_line],
         labels=["Hot Water Temperature", "Real Power", "Water Draw"],
@@ -105,6 +109,7 @@ def build_figure(directory: Path):
 
 
 def generate(directory: Path, output_path: Path | None = None) -> Path:
+    """Save the temperature/power/water plot and return its path."""
     figure = build_figure(directory)
     destination = (output_path or directory / OUTPUT_NAME).resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
