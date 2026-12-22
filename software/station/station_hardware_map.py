@@ -1,4 +1,7 @@
-# Shared WH1 Rev A hardware constants.
+"""Shared WH1 Rev A hardware constants: I2C buses/addresses, ADC channels, GPIO pins.
+
+The single place station wiring is described; drivers and builders import from here.
+"""
 
 # region MAX1238 Configuration
 ADC_PART = "MAX1238EEE+"

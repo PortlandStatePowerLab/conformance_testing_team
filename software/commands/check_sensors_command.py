@@ -22,6 +22,7 @@ time = diagnostic.time
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse and validate the command-line options."""
     parser = argparse.ArgumentParser(description="Read one sensor snapshot or watch continuously.")
     parser.add_argument("--watch", action="store_true")
     parser.add_argument("--interval-s", type=float, default=DEFAULT_WATCH_INTERVAL_S)
@@ -32,6 +33,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Print one sensor snapshot, or watch until Ctrl+C."""
     args = parse_args(argv)
     adc = build_station_adc()
     try:

@@ -45,6 +45,7 @@ class CalibrationTimedOut(RuntimeError):
 
 
 class SnapshotReader(Protocol):
+    """Anything that returns station sensor snapshots."""
     def get_sensor_snapshot(self) -> SensorSnapshot:
         """Return the current station sensor snapshot."""
 

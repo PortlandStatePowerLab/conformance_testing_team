@@ -46,6 +46,7 @@ class CalibrationTimedOut(RuntimeError):
 
 
 class SnapshotReader(Protocol):
+    """Anything that returns station sensor snapshots."""
     def get_sensor_snapshot(self) -> SensorSnapshot:
         """Return the current station sensor snapshot."""
 
@@ -112,6 +113,7 @@ def calibration_section(
     *,
     calibrated_at: datetime | None = None,
 ) -> dict[str, object]:
+    """Build the persisted cold-water calibration section."""
     timestamp = calibrated_at or datetime.now(PACIFIC)
     return {
         "method": "three_reading_average_offset",

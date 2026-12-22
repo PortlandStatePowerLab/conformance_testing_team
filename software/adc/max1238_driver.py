@@ -1,3 +1,9 @@
+"""Minimal MAX1238 12-bit I2C ADC driver (setup byte, config byte, conversions).
+
+Requires ``smbus2``; build a configured instance with ``max1238_builder``.
+Channel assignments live in ``station.station_hardware_map``.
+"""
+
 from __future__ import annotations
 
 from enum import Enum
@@ -7,26 +13,31 @@ import time
 
 
 class InputMode(Enum):
+    """SGL/DIF bit: single-ended or differential inputs."""
     SingleEnded = 1   # SGL/DIF = 1
     Differential = 0  # SGL/DIF = 0
 
 
 class ClockType(Enum):
+    """CLK bit: internal or external conversion clock."""
     External = 1  # CLK = 1
     Internal = 0  # CLK = 0
 
 
 class Polarity(Enum):
+    """BIP/UNI bit: unipolar or bipolar conversion."""
     Unipolar = 0   # BIP/UNI = 0
     Bipolar = 1    # BIP/UNI = 1
 
 
 class ResetMode(Enum):
+    """RST bit: reset the configuration register or leave it."""
     Reset = 0      # RST = 0
     NoAction = 1   # RST = 1
 
 
 class ScanMode(Enum):
+    """SCAN[1:0] field (datasheet Table 5)."""
     # SCAN[1:0] (Table 5)
     ScanAIN0ToCS   = 0b00
     RepeatSelect8x = 0b01
@@ -35,6 +46,7 @@ class ScanMode(Enum):
 
 
 class ReferenceVoltage(Enum):
+    """SEL[2:0] reference selection (datasheet Table 6)."""
     # SEL[2:0] (Table 6)
     VDD_AnalogIn                  = 0b000
     ExternalRef                   = 0b010
@@ -152,6 +164,7 @@ class Max1238:
         polarity: Polarity = Polarity.Unipolar,
         reset: ResetMode = ResetMode.NoAction,
     ) -> None:
+        """Send the setup byte (reference, clock, polarity, reset)."""
         setup_byte = self._build_setup_byte(referenceVoltage, clock, polarity, reset)
         self._xfer(setup_byte, 0)
 
@@ -160,6 +173,7 @@ class Max1238:
         channel: int,
         mode: InputMode = InputMode.SingleEnded,
     ) -> Optional[int]:
+        """Convert one channel and return its 12-bit result."""
         cfg = self._build_config_byte(ScanMode.ConvertSelected, channel, mode)
         msb, lsb = self._xfer(cfg, 2)
         return ((msb & 0x0F) << 8) | lsb
@@ -170,6 +184,7 @@ class Max1238:
         end_channel: int,
         mode: InputMode = InputMode.SingleEnded,
     ) -> Dict[int, int]:
+        """Scan channels and return ``{channel: counts}`` for start..end inclusive."""
         if not (0 <= start_channel <= end_channel <= 11):
             raise ValueError("Invalid channel range")
 
@@ -195,6 +210,7 @@ class Max1238:
         count: int,
         mode: InputMode = InputMode.SingleEnded,
     ) -> List[int]:
+        """Scan ``count`` channels from ``start_channel`` and return their counts in order."""
         if not (0 <= start_channel <= 11) or not (1 <= count <= 12 - start_channel):
             raise ValueError("Invalid channel/count")
 
@@ -214,6 +230,7 @@ class Max1238:
 
     # Optional: context management / cleanup
     def close(self) -> None:
+        """Close the SMBus connection, ignoring errors."""
         try:
             self.bus.close()
         except Exception:
