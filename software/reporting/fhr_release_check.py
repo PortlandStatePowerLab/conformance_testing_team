@@ -9,8 +9,9 @@ closest available evidence of the top-of-tank temperature.
 
 from __future__ import annotations
 
-import csv
 from pathlib import Path
+
+from software.reporting.run_files import iter_csv_rows
 
 TOP_TEMPERATURE_RANGE_F = (120.0, 130.0)
 EARLY_DRAW_WINDOW_SECONDS = 60.0
@@ -21,16 +22,15 @@ def early_outlet_peak_f(draw_csv: Path) -> float | None:
     if not draw_csv.is_file():
         return None
     peak: float | None = None
-    with draw_csv.open("r", encoding="utf-8-sig", newline="") as handle:
-        for row in csv.DictReader(handle):
-            try:
-                elapsed = float(row.get("draw_elapsed_seconds") or "")
-                temperature = float(row.get("hot_temp_f") or "")
-            except ValueError:
-                continue
-            if elapsed > EARLY_DRAW_WINDOW_SECONDS:
-                break
-            peak = temperature if peak is None else max(peak, temperature)
+    for row in iter_csv_rows(draw_csv):
+        try:
+            elapsed = float(row.get("draw_elapsed_seconds") or "")
+            temperature = float(row.get("hot_temp_f") or "")
+        except ValueError:
+            continue
+        if elapsed > EARLY_DRAW_WINDOW_SECONDS:
+            break
+        peak = temperature if peak is None else max(peak, temperature)
     return peak
 
 
