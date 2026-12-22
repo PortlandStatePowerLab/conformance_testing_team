@@ -13,6 +13,7 @@ sensor conversion ([sensors](../sensors/README.md)) or the power chip driver
 | Module | Role |
 |---|---|
 | `water_draw_monitor.py` | One fail-safe water draw: open the valve, sample sensors every 0.5 s, stop by rule, close the valve, write `<event_id>.csv` |
+| `draw_stop_rules.py` | One stop-rule object per draw type (volume, cut-in, temp drop setpoint/peak/cutoff); the shared safety stops stay in `water_draw_monitor.py` |
 | `wh_power_monitor.py` | Change-driven ACS37800 power logging to `power.csv` until signaled |
 
 ## Water draw monitor

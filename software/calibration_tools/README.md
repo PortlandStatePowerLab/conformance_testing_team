@@ -16,6 +16,7 @@ Not here: reading calibration during tests
 | `flow_rate_calibration.py` | Flow sensor at zero and at normal flow, against the SBN234 display (`--station`) |
 | `hot_water_temp_calibration.py` | Hot-water temperature, three reference checks (`--station`) |
 | `cold_water_temp_calibration.py` | Shared cold-water temperature, three faucet checks; WH-station1 only |
+| `calibration_session.py` | Shared helpers: save one section of `<station>.json` atomically, read a timed console value, release hardware |
 | `calibration_backup.py` | Back up the current station file before a save and keep only the newest backup |
 
 ## Notes
