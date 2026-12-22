@@ -21,6 +21,7 @@ and the conference-paper figures, which are in [paper/](paper/README.md).
 | `run_comparison_plot.py` | `energy_take_comparison.png`: several runs, baseline-relative | no |
 | `measurement_time_range.py` | Shared end time of recorded measurements | helper |
 | `time_axis.py` | Duration-aware clock ticks | helper |
+| `plot_common.py` | Figure creation, saving and the CTA phase palette | helper |
 
 `make all_plots FOLDER=<run>` runs the state verification, phase summary,
 water/power plots and the event timeline.

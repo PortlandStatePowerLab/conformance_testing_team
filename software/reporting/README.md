@@ -14,6 +14,7 @@ Not here: the PNG run plots ([plots](../plots/README.md)).
 | `event_timeline.py` | Command-relative CTA, power, commodity and water-draw timeline: `event_timeline.png` and `event_timeline.csv`. CLI: `python3 -m software.reporting.event_timeline <run>` |
 | `fhr_release_check.py` | After-the-fact check of the FHR 125 ± 5 °F assumption: peak outlet temperature in the first 60 s of a draw, in range 120-130 °F |
 | `run_data.py` | `RunData`: chartable series and statistics from one run, read incrementally (Live page) or whole (Data page) |
+| `run_files.py` | Shared low-level run-folder readers: standard file names, CSV rows, ISO timestamps, finite numbers |
 | `run_results.py` | List saved runs for the Data page and resolve downloadable files (`.png`, `.csv`, `.xlsx`) safely |
 
 ```mermaid
