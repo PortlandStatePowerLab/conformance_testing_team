@@ -23,7 +23,9 @@ if __package__ in (None, ""):
 from software.station.equipment_metadata import equipment_title_line
 from software.plots.measurement_time_range import measurement_end_timestamp
 from software.plots.phase_summary_plot import summarize_run_phases
+from software.plots.plot_common import PHASE_COLORS, UNKNOWN_PHASE_COLOR, finish_figure, new_figure
 from software.plots.run_plot import (
+    ADVANCED_ENERGY_COLUMN,
     RunPlotData,
     _duck_curve_display_start,
     _shift,
@@ -36,10 +38,18 @@ from software.plots.state_verification_plot import ExpectedPhase, load_verificat
 PLOT_FILENAME = "energy_take_comparison.png"
 DEFAULT_COMPARISON_FILE = Path(__file__).resolve().parents[2] / "saved_data" / "comparisons.json"
 COMPARISON_PLOT_DIRECTORY = "comparison_plots"
+FIGURE_SIZE = (13, 8)
+DEFAULT_TIMING_TOLERANCE_SECONDS = 120
+DEFAULT_GRACE_SECONDS = 60
+# Runs are drawn on a common dummy date so different run days share one axis.
+ALIGNED_DATE = {"year": 2000, "month": 1, "day": 1}
+RUN_COLORS = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#ff7f0e", "#17becf"]
 
 
 @dataclass(frozen=True)
 class ComparisonRun:
+    """One run's plot data, phases, and legend label in a comparison."""
+
     directory: Path
     label: str
     plot_data: RunPlotData
@@ -84,6 +94,7 @@ def load_named_comparison(
 
 
 def comparison_names(comparison_file: Path | str) -> tuple[str, ...]:
+    """Return the sorted names of the comparisons configured in the JSON file."""
     path = Path(comparison_file).resolve()
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -108,6 +119,7 @@ def default_named_output(comparison_file: Path | str, name: str) -> Path:
 
 
 def _base_label(directory: Path) -> str:
+    """Return "<heater> — <run date>" (or the folder name when it has no date)."""
     heater = equipment_title_line(directory) or directory.parent.name
     match = re.search(r"(\d{4})_(\d{2})_(\d{2})_(\d{6})", directory.name)
     if match:
@@ -117,6 +129,7 @@ def _base_label(directory: Path) -> str:
 
 
 def _comparison_runs(run_directories: tuple[Path | str, ...], grace_seconds: float) -> tuple[ComparisonRun, ...]:
+    """Load every run; labels shared by several runs gain the run's start time."""
     if len(run_directories) < 2:
         raise ValueError("at least two run directories are required")
     preliminary = []
@@ -147,6 +160,11 @@ def _comparison_runs(run_directories: tuple[Path | str, ...], grace_seconds: flo
 
 
 def _validate_compatible(runs: tuple[ComparisonRun, ...], tolerance_seconds: float) -> None:
+    """Require every run to share the first run's phase sequence and timing.
+
+    Raises:
+        ValueError: naming the first incompatible run.
+    """
     reference = runs[0]
     reference_names = tuple(phase.name for phase in reference.phases)
     reference_start = reference.phases[0].timestamp
@@ -167,51 +185,24 @@ def _validate_compatible(runs: tuple[ComparisonRun, ...], tolerance_seconds: flo
                 )
 
 
-def plot_run_comparison(
-    run_directories: tuple[Path | str, ...] | list[Path | str],
-    *,
-    scenario_start: time | None = None,
-    timing_tolerance_seconds: float = 120,
-    grace_seconds: float = 60,
-    output_path: Path | str | None = None,
-    show: bool = False,
-    comparison_name: str | None = None,
-) -> tuple[Figure, Path | None]:
-    """Plot compatible runs on acknowledged-command-aligned shared axes."""
-    if timing_tolerance_seconds < 0:
-        raise ValueError("timing_tolerance_seconds cannot be negative")
-    runs = _comparison_runs(tuple(run_directories), grace_seconds)
-    _validate_compatible(runs, timing_tolerance_seconds)
-    reference = runs[0]
-    reference_anchor = reference.phases[0].timestamp
-    display_start = _duck_curve_display_start(
-        reference_anchor, reference.phases, scenario_start=scenario_start
-    ).replace(year=2000, month=1, day=1)
+def _run_label(run: ComparisonRun, mixed_energy_columns: bool) -> str:
+    """Return a run's legend label, flagging state failures and energy kind."""
+    label = run.label + (" (state failure)" if run.state_failure else "")
+    if mixed_energy_columns:
+        kind = (
+            "advanced EnergyTake"
+            if run.plot_data.energy_column == ADVANCED_ENERGY_COLUMN
+            else "regular EnergyTake"
+        )
+        label += f" [{kind}]"
+    return label
 
-    aligned_ends = []
-    for run in runs:
-        actual_end = measurement_end_timestamp(run.directory, run.plot_data.energy[-1].timestamp, run.plot_data.power[-1].timestamp)
-        aligned_ends.append(_shift(actual_end, run.phases[0].timestamp, display_start))
-    display_end = max(aligned_ends)
 
-    if show:
-        import matplotlib.pyplot as plt
-
-        figure = plt.figure(figsize=(13, 8))
-    else:
-        from matplotlib.backends.backend_agg import FigureCanvasAgg
-
-        figure = Figure(figsize=(13, 8))
-        FigureCanvasAgg(figure)
-    grid = figure.add_gridspec(3, 1, height_ratios=(0.09, 1, 0.75), hspace=0.04)
-    phase_axis = figure.add_subplot(grid[0])
-    energy_axis = figure.add_subplot(grid[1], sharex=phase_axis)
-    power_axis = figure.add_subplot(grid[2], sharex=phase_axis)
-
-    colors = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#ff7f0e", "#17becf"]
+def _plot_run_series(energy_axis, power_axis, runs, display_start: datetime) -> None:
+    """Plot each run's baseline-relative EnergyTake and power, aligned on its first phase."""
     mixed_energy_columns = len({run.plot_data.energy_column for run in runs}) > 1
     for index, run in enumerate(runs):
-        color = colors[index % len(colors)]
+        color = RUN_COLORS[index % len(RUN_COLORS)]
         anchor = run.phases[0].timestamp
         energy_times = [_shift(sample.timestamp, anchor, display_start) for sample in run.plot_data.energy]
         baseline = run.plot_data.energy[0].value
@@ -219,30 +210,32 @@ def plot_run_comparison(
         power = _without_startup_spikes(run.plot_data.power)
         power_times = [_shift(sample.timestamp, anchor, display_start) for sample in power]
         power_values = [sample.value / 1000.0 for sample in power]
-        label = run.label + (" (state failure)" if run.state_failure else "")
-        if mixed_energy_columns:
-            kind = (
-                "advanced EnergyTake"
-                if run.plot_data.energy_column == "advanced_present_energy_storage_Wh"
-                else "regular EnergyTake"
-            )
-            label += f" [{kind}]"
+        label = _run_label(run, mixed_energy_columns)
         style = "--" if run.state_failure else "-"
         energy_axis.plot(energy_times, energy_values, color=color, linestyle=style, linewidth=1.7, label=label)
         power_axis.plot(power_times, power_values, color=color, linestyle=style, linewidth=1.2, label=label)
 
+
+def _draw_reference_phases(phase_axis, reference: ComparisonRun, display_start: datetime,
+                           display_end: datetime) -> None:
+    """Shade and label the reference run's phases in the header strip."""
+    reference_anchor = reference.phases[0].timestamp
     shifted_phases = tuple(
         ExpectedPhase(_shift(phase.timestamp, reference_anchor, display_start), phase.name, phase.expected_states)
         for phase in reference.phases
     )
-    phase_colors = {"ALU": "#cfe8cf", "Load Up": "#cfe8cf", "Shed": "#f8d58a", "CP": "#f8d58a", "GE": "#efaaaa", "Normal": "#dbe6ef"}
     for index, phase in enumerate(shifted_phases):
         end = shifted_phases[index + 1].timestamp if index + 1 < len(shifted_phases) else display_end
-        phase_axis.axvspan(phase.timestamp, end, color=phase_colors.get(phase.name, "#eeeeee"))
+        phase_axis.axvspan(phase.timestamp, end, color=PHASE_COLORS.get(phase.name, UNKNOWN_PHASE_COLOR))
         phase_axis.axvline(phase.timestamp, color="#666666", linewidth=0.8)
         midpoint = phase.timestamp + (end - phase.timestamp) / 2
         phase_axis.text(midpoint, 0.5, phase.name, ha="center", va="center", fontweight="bold", fontsize=9, clip_on=True)
 
+
+def _style_comparison_axes(figure, axes, display_start: datetime, display_end: datetime,
+                           comparison_name: str | None) -> None:
+    """Apply labels, limits, hourly ticks, and the title to the comparison axes."""
+    phase_axis, energy_axis, power_axis = axes
     phase_axis.set_ylim(0, 1)
     phase_axis.set_yticks([])
     phase_axis.tick_params(axis="x", bottom=False, labelbottom=False)
@@ -258,7 +251,7 @@ def plot_run_comparison(
     power_axis.xaxis.set_major_locator(mdates.HourLocator())
     power_axis.xaxis.set_major_formatter(mdates.DateFormatter("%I:%M %p"))
     power_axis.tick_params(axis="x", rotation=45)
-    for axis in (phase_axis, energy_axis, power_axis):
+    for axis in axes:
         axis.set_xlim(display_start, display_end)
     title = "EnergyTake and Real Power Comparison"
     if comparison_name:
@@ -266,14 +259,63 @@ def plot_run_comparison(
     figure.suptitle(title, fontsize=15, y=0.97)
     figure.subplots_adjust(left=0.09, right=0.98, bottom=0.12, top=0.9)
 
-    destination: Path | None = None
-    if output_path is not None:
-        destination = Path(output_path).resolve()
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        figure.savefig(destination, dpi=160, bbox_inches="tight")
-    if show:
-        plt.show()
-    return figure, destination
+
+def plot_run_comparison(
+    run_directories: tuple[Path | str, ...] | list[Path | str],
+    *,
+    scenario_start: time | None = None,
+    timing_tolerance_seconds: float = DEFAULT_TIMING_TOLERANCE_SECONDS,
+    grace_seconds: float = DEFAULT_GRACE_SECONDS,
+    output_path: Path | str | None = None,
+    show: bool = False,
+    comparison_name: str | None = None,
+) -> tuple[Figure, Path | None]:
+    """Plot compatible runs on acknowledged-command-aligned shared axes.
+
+    Returns:
+        The figure and the saved path (None when ``output_path`` is None).
+    """
+    if timing_tolerance_seconds < 0:
+        raise ValueError("timing_tolerance_seconds cannot be negative")
+    runs = _comparison_runs(tuple(run_directories), grace_seconds)
+    _validate_compatible(runs, timing_tolerance_seconds)
+    reference = runs[0]
+    display_start = _duck_curve_display_start(
+        reference.phases[0].timestamp, reference.phases, scenario_start=scenario_start
+    ).replace(**ALIGNED_DATE)
+    display_end = max(
+        _shift(
+            measurement_end_timestamp(run.directory, run.plot_data.energy[-1].timestamp, run.plot_data.power[-1].timestamp),
+            run.phases[0].timestamp,
+            display_start,
+        )
+        for run in runs
+    )
+
+    figure = new_figure(FIGURE_SIZE, show=show)
+    grid = figure.add_gridspec(3, 1, height_ratios=(0.09, 1, 0.75), hspace=0.04)
+    phase_axis = figure.add_subplot(grid[0])
+    energy_axis = figure.add_subplot(grid[1], sharex=phase_axis)
+    power_axis = figure.add_subplot(grid[2], sharex=phase_axis)
+    _plot_run_series(energy_axis, power_axis, runs, display_start)
+    _draw_reference_phases(phase_axis, reference, display_start, display_end)
+    _style_comparison_axes(
+        figure, (phase_axis, energy_axis, power_axis), display_start, display_end, comparison_name
+    )
+    return figure, finish_figure(figure, output_path, show=show)
+
+
+def _resolve_runs_and_output(args) -> tuple:
+    """Return (run directories, output path) from positional folders or --comparison."""
+    if args.comparison and args.run_directories:
+        raise ValueError("use either --comparison or positional run folders, not both")
+    if args.comparison:
+        run_directories = load_named_comparison(args.comparison_file, args.comparison)
+        output = args.output or default_named_output(args.comparison_file, args.comparison)
+        return run_directories, output
+    if len(args.run_directories) < 2:
+        raise ValueError("provide at least two run folders or use --comparison NAME")
+    return args.run_directories, args.output or Path(PLOT_FILENAME)
 
 
 def main() -> int:
@@ -292,8 +334,8 @@ def main() -> int:
         "--start",
         help="override automatic 9:10 PM event-end alignment with start time HH:MM",
     )
-    parser.add_argument("--timing-tolerance-seconds", type=float, default=120)
-    parser.add_argument("--grace-seconds", type=float, default=60)
+    parser.add_argument("--timing-tolerance-seconds", type=float, default=DEFAULT_TIMING_TOLERANCE_SECONDS)
+    parser.add_argument("--grace-seconds", type=float, default=DEFAULT_GRACE_SECONDS)
     parser.add_argument("--show", action="store_true")
     args = parser.parse_args()
     try:
@@ -301,20 +343,7 @@ def main() -> int:
             for name in comparison_names(args.comparison_file):
                 print(name)
             return 0
-        if args.comparison and args.run_directories:
-            raise ValueError("use either --comparison or positional run folders, not both")
-        if args.comparison:
-            run_directories = load_named_comparison(
-                args.comparison_file, args.comparison
-            )
-            output = args.output or default_named_output(
-                args.comparison_file, args.comparison
-            )
-        else:
-            if len(args.run_directories) < 2:
-                raise ValueError("provide at least two run folders or use --comparison NAME")
-            run_directories = args.run_directories
-            output = args.output or Path(PLOT_FILENAME)
+        run_directories, output = _resolve_runs_and_output(args)
         _, destination = plot_run_comparison(
             run_directories,
             scenario_start=time.fromisoformat(args.start) if args.start else None,

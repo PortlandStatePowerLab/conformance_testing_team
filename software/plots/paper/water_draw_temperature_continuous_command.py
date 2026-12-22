@@ -11,6 +11,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # repo root
 
 from software.plots.run_plot import _command_phases, _read_csv
+from software.reporting.run_files import CTA_EVENTS_CSV
 from software.plots.water_draw_temperature import load_draws
 from software.plots.paper.water_draw_temperature_broken_axis import build_figure as broken_figure
 
@@ -18,7 +19,12 @@ OUTPUT_NAME = "water_draw_temperature_continuous_command.png"
 
 
 def continuous_command(directory: Path, start, end):
-    phases = [phase for phase in _command_phases(_read_csv(directory / "cta_events.csv"))
+    """Return the accepted command active from ``start`` through ``end``.
+
+    Raises:
+        ValueError: if none is active at ``start`` or another one follows it.
+    """
+    phases = [phase for phase in _command_phases(_read_csv(directory / CTA_EVENTS_CSV))
               if phase.accepted and phase.timestamp <= end]
     active = [phase for phase in phases if phase.timestamp <= start]
     if not active:
@@ -30,6 +36,7 @@ def continuous_command(directory: Path, start, end):
 
 
 def build_figure(directory: Path):
+    """Replace the per-draw command strips with one header spanning every draw."""
     directory = Path(directory).resolve()
     draws = load_draws(directory)
     if len(draws) < 2:
@@ -57,6 +64,7 @@ def build_figure(directory: Path):
 
 
 def generate(directory: Path, output_path: Path | None = None) -> Path:
+    """Save the figure and return its path."""
     directory = Path(directory).resolve()
     figure = build_figure(directory)
     destination = Path(output_path or directory / OUTPUT_NAME).resolve()

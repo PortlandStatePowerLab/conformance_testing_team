@@ -17,6 +17,7 @@ def plot_paper_temperature_power_water_stacked(
     run_directory, *, width=3.5, height=5.5, scenario_start=None,
     include_isolated_state5=False,
 ):
+    """Return the stacked-panel figure with hot-water temperature on top."""
     return plot_paper_run(
         run_directory, width=width, height=height, scenario_start=scenario_start,
         include_isolated_state5=include_isolated_state5, primary="temperature",

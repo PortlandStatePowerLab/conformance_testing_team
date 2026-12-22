@@ -14,13 +14,21 @@ import csv
 import json
 import math
 import re
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from software.cta.cta_operational_states import operational_state_name
 from software.reporting.fhr_release_check import early_outlet_peak_f
+from software.reporting.run_files import (
+    CTA_COMMODITY_CSV,
+    CTA_EVENTS_CSV,
+    ORCHESTRATOR_EVENTS_CSV,
+    POWER_CSV,
+    WATER_DRAW_GLOB,
+    finite_float,
+    parse_iso_timestamp,
+)
 from software.runtime.draw_stop_record import read_draw_stop_record
 from software.runtime.first_cut_out_release import ELEMENT_ON_WATTS
 
@@ -49,13 +57,14 @@ ORCHESTRATOR_MARKERS = {
 
 
 def parse_timestamp(text: str | None) -> float | None:
+    """Return epoch seconds for an ISO timestamp, or None if blank or invalid.
+
+    Timestamps without a UTC offset are read as Pacific wall-clock time.
+    """
     if not text or not text.strip():
         return None
-    normalized = text.strip()
-    if normalized.endswith(("Z", "z")):
-        normalized = normalized[:-1] + "+00:00"
     try:
-        parsed = datetime.fromisoformat(normalized)
+        parsed = parse_iso_timestamp(text)
     except ValueError:
         return None
     if parsed.tzinfo is None:
@@ -63,12 +72,8 @@ def parse_timestamp(text: str | None) -> float | None:
     return parsed.timestamp()
 
 
-def _number(text: str | None) -> float | None:
-    try:
-        value = float((text or "").strip())
-    except ValueError:
-        return None
-    return value if math.isfinite(value) else None
+# A CSV cell as a finite float, or None.
+_number = finite_float
 
 
 class CsvTail:
@@ -80,6 +85,7 @@ class CsvTail:
         self._header: list[str] | None = None
 
     def read_new(self) -> list[dict[str, str]]:
+        """Return rows completed since the last call; a shrunken file is reread from the start."""
         if not self.path.is_file():
             return []
         size = self.path.stat().st_size
@@ -119,7 +125,7 @@ class RunData:
         self._last_power: tuple[float, float] | None = None
         self._tails = {
             name: CsvTail(self.directory / name)
-            for name in ("power.csv", "cta_events.csv", "cta_commodity.csv", "orchestrator_events.csv")
+            for name in (POWER_CSV, CTA_EVENTS_CSV, CTA_COMMODITY_CSV, ORCHESTRATOR_EVENTS_CSV)
         }
         self._draw_tails: dict[str, CsvTail] = {}
 
@@ -127,18 +133,18 @@ class RunData:
 
     def update(self) -> None:
         """Read everything appended since the previous update."""
-        for row in self._tails["orchestrator_events.csv"].read_new():
+        for row in self._tails[ORCHESTRATOR_EVENTS_CSV].read_new():
             self._orchestrator(row)
-        for row in self._tails["power.csv"].read_new():
+        for row in self._tails[POWER_CSV].read_new():
             self._power(row)
-        for row in self._tails["cta_events.csv"].read_new():
+        for row in self._tails[CTA_EVENTS_CSV].read_new():
             self._cta(row)
-        for row in self._tails["cta_commodity.csv"].read_new():
+        for row in self._tails[CTA_COMMODITY_CSV].read_new():
             self._commodity(row)
         # The runner writes each draw to "<event_id>.csv"; also accept the
         # conventional water_draw_*.csv names for draws not yet in the event log.
         paths = {self.directory / f"{event_id}.csv" for event_id in self.draws}
-        paths.update(self.directory.glob("water_draw_*.csv"))
+        paths.update(self.directory.glob(WATER_DRAW_GLOB))
         # Charts need ascending times: read draws in start order, then natural
         # name order (water_draw_2 before water_draw_10) for draws not yet started.
         for path in sorted(paths, key=self._draw_file_order):
@@ -149,11 +155,13 @@ class RunData:
                 self._water((row.get("event_id") or "").strip() or path.stem, row)
 
     def _draw_file_order(self, path: Path) -> tuple[float, list[Any]]:
+        """Sort key: draw start time, then natural file-name order."""
         start = (self.draws.get(path.stem) or {}).get("start")
         natural = [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", path.stem)]
         return (start if start is not None else math.inf, natural)
 
     def _orchestrator(self, row: dict[str, str]) -> None:
+        """Track test start/finish, draw lifecycle, and chart event markers."""
         kind = (row.get("event") or "").strip()
         t = parse_timestamp(row.get("timestamp_pacific"))
         if t is None:
@@ -186,6 +194,7 @@ class RunData:
             self.events.append({"t": t, "source": "test", "kind": kind, "event_id": event_id, "label": label})
 
     def _draw(self, event_id: str) -> dict[str, Any]:
+        """Return the draw record for ``event_id``, creating it if needed."""
         return self.draws.setdefault(event_id, {
             "event_id": event_id, "draw_type": None, "start": None, "end": None, "result": None,
             "volume_gal": None, "peak_hot_f": None, "last_hot_f": None, "last_flow_gpm": None,
@@ -198,6 +207,7 @@ class RunData:
         })
 
     def _power(self, row: dict[str, str]) -> None:
+        """Append a power point and integrate energy used since the test started."""
         t = parse_timestamp(row.get("timestamp_pacific"))
         if t is None:
             return
@@ -211,6 +221,7 @@ class RunData:
         self._last_power = (t, watts) if watts is not None else None
 
     def _cta(self, row: dict[str, str]) -> None:
+        """Record operational states, link NAKs, and command outcomes."""
         kind = (row.get("event") or "").strip()
         t = parse_timestamp(row.get("timestamp_pacific"))
         if t is None:
@@ -235,6 +246,7 @@ class RunData:
                                     "label": f"{command.replace('_', ' ')}: {result}"})
 
     def _commodity(self, row: dict[str, str]) -> None:
+        """Append EnergyTake, preferring the advanced value when present."""
         t = parse_timestamp(row.get("timestamp_pacific"))
         if t is None:
             return
@@ -245,6 +257,7 @@ class RunData:
             self.series["energy_take_wh"].append([t, value])
 
     def _water(self, event_id: str, row: dict[str, str]) -> None:
+        """Append water series points and update the draw's DOE summary values."""
         draw = self._draw(event_id)
         status = (row.get("status") or "").strip()
         t = parse_timestamp(row.get("timestamp_pacific"))
@@ -343,6 +356,7 @@ class RunData:
         }
 
     def _draw_summary(self, draw: dict[str, Any]) -> dict[str, Any]:
+        """Return a draw's public summary, including DOE and FHR values."""
         start = draw["start"] or draw["first_sample"]
         end = draw["end"] or draw["last_sample"]
         summary = {key: draw[key] for key in (
@@ -366,6 +380,7 @@ class RunData:
 
 
 def _heat_source(watts: float) -> str:
+    """Classify the active heat source from real power."""
     if watts >= ELEMENT_ON_WATTS:
         return "element"
     if watts >= COMPRESSOR_MIN_WATTS:
