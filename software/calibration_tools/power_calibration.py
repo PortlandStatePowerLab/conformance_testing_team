@@ -22,6 +22,7 @@ if __package__ in (None, ""):
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Return the tool's command-line parser."""
     parser = argparse.ArgumentParser(
         description="Calibrate the current station's voltage and current sensors."
     )
@@ -35,6 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _measurement_text(value: object, precision: int, suffix: str = "") -> str:
+    """Format a reading, or "None" when it is not calibrated."""
     if value is None:
         return "None"
     return f"{float(value):.{precision}f}{suffix}"
@@ -138,6 +140,7 @@ def run(calibration_directory: Path) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Command-line entry point."""
     args = build_parser().parse_args(argv)
     return run(args.calibration_dir)
 

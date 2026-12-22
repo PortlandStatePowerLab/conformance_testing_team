@@ -86,6 +86,7 @@ class SnapshotService:
         self._sequence = 0
 
     def request_stop(self) -> None:
+        """Ask ``run`` to return after the current wait."""
         self._stop.set()
 
     def _add_client(self, client: socket.socket) -> None:
@@ -135,6 +136,7 @@ class SnapshotService:
         )
 
     def run(self) -> None:
+        """Accept clients and broadcast snapshots until stopped or idle too long."""
         self._listener.settimeout(0.2)
         sampler = threading.Thread(
             target=self._sample,
@@ -163,6 +165,7 @@ class SnapshotService:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Return the service's command-line parser."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket-path", type=Path, default=DEFAULT_SOCKET_PATH)
     parser.add_argument(
@@ -185,6 +188,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Run the snapshot service on WH-station1 until signaled or idle."""
     args = build_parser().parse_args(argv)
     if args.sample_period_seconds <= 0 or args.idle_timeout_seconds <= 0:
         raise SystemExit("sample and idle durations must be greater than zero")
@@ -210,6 +214,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     def stop_handler(signum: int, frame: object) -> None:
+        """Ask the service loop to stop."""
         del signum, frame
         service.request_stop()
 

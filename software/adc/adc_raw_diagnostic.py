@@ -13,6 +13,7 @@ from __future__ import annotations
 
 # Standard-library helpers for command-line parsing, timing, timestamps, and root discovery.
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -74,21 +75,14 @@ class AdcRawWatchStats:
         self.scan_count += 1
 
         for _label, channel, raw_counts, _voltage_v in channel_readings:
-            if channel not in self.min_raw_counts_by_channel:
-                self.min_raw_counts_by_channel[channel] = raw_counts
-            else:
-                self.min_raw_counts_by_channel[channel] = min(
-                    self.min_raw_counts_by_channel[channel],
-                    raw_counts,
-                )
-
-            if channel not in self.max_raw_counts_by_channel:
-                self.max_raw_counts_by_channel[channel] = raw_counts
-            else:
-                self.max_raw_counts_by_channel[channel] = max(
-                    self.max_raw_counts_by_channel[channel],
-                    raw_counts,
-                )
+            self.min_raw_counts_by_channel[channel] = min(
+                self.min_raw_counts_by_channel.get(channel, raw_counts),
+                raw_counts,
+            )
+            self.max_raw_counts_by_channel[channel] = max(
+                self.max_raw_counts_by_channel.get(channel, raw_counts),
+                raw_counts,
+            )
 
     # Calculates elapsed watch runtime from ``now_monotonic_s``.
     def elapsed_s(self, now_monotonic_s: float) -> float:

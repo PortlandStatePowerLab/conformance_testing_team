@@ -20,6 +20,7 @@ from software.valve import build_gpio_valve
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse the draw volume and optional runtime limit."""
     parser = argparse.ArgumentParser(
         description="Run one manual commissioning water draw"
     )
@@ -33,7 +34,34 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _close_hardware(valve, sensor_session, workflow_error: BaseException | None) -> None:
+    """Clean up the valve, then the sensors, even if one fails.
+
+    Later failures become notes on the first error. A cleanup error is raised
+    only when the draw itself succeeded; otherwise the draw error propagates.
+    """
+    cleanup_error = workflow_error
+    for description, close in (
+        ("Valve", valve.cleanup if valve is not None else None),
+        ("Sensor session", sensor_session.close),
+    ):
+        if close is None:
+            continue
+        try:
+            close()
+        except BaseException as error:
+            if cleanup_error is None:
+                cleanup_error = error
+            else:
+                add_exception_note(
+                    cleanup_error, f"{description} cleanup also failed: {error!r}"
+                )
+    if workflow_error is None and cleanup_error is not None:
+        raise cleanup_error
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    """Validate arguments and run one controlled draw; return 0 on success."""
     args = parse_args(argv)
     if args.target_gal <= 0.0:
         raise SystemExit("--target-gal must be greater than zero")
@@ -56,32 +84,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         workflow_error = error
         raise
     finally:
-        cleanup_error = workflow_error
-        try:
-            if valve is not None:
-                valve.cleanup()
-        except BaseException as valve_cleanup_error:
-            if cleanup_error is None:
-                cleanup_error = valve_cleanup_error
-            else:
-                add_exception_note(
-                    cleanup_error,
-                    f"Valve cleanup also failed: {valve_cleanup_error!r}"
-                )
-
-        try:
-            sensor_session.close()
-        except BaseException as sensor_close_error:
-            if cleanup_error is None:
-                cleanup_error = sensor_close_error
-            else:
-                add_exception_note(
-                    cleanup_error,
-                    f"Sensor session cleanup also failed: {sensor_close_error!r}"
-                )
-
-        if workflow_error is None and cleanup_error is not None:
-            raise cleanup_error
+        _close_hardware(valve, sensor_session, workflow_error)
     return 0
 
 

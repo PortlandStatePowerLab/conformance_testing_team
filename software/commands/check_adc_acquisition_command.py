@@ -36,6 +36,7 @@ time = diagnostic.time
 
 
 def positive_integer(value: str) -> int:
+    """argparse type: an integer greater than zero."""
     parsed_value = int(value)
     if parsed_value <= 0:
         raise argparse.ArgumentTypeError("must be a positive integer")
@@ -43,6 +44,7 @@ def positive_integer(value: str) -> int:
 
 
 def nonnegative_float(value: str) -> float:
+    """argparse type: a finite number zero or greater."""
     parsed_value = float(value)
     if parsed_value < 0.0 or not parsed_value < float("inf"):
         raise argparse.ArgumentTypeError("must be a nonnegative finite number")
@@ -50,6 +52,7 @@ def nonnegative_float(value: str) -> float:
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse sample count, delay, clock mode and watch flag."""
     parser = argparse.ArgumentParser(description="Compare grouped and single MAX1238 reads.")
     parser.add_argument("--samples", type=positive_integer, default=DEFAULT_SAMPLES)
     parser.add_argument("--delay-s", type=nonnegative_float, default=DEFAULT_DELAY_S)
@@ -59,6 +62,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def configure_clock_mode(adc: Max1238, clock_mode: str) -> None:
+    """Re-run ADC setup with the chosen conversion clock and wait for the reference."""
     from software.adc.max1238_driver import ClockType, Polarity, ReferenceVoltage, ResetMode
 
     selected_clock = ClockType.Internal if clock_mode == "internal" else ClockType.External
@@ -72,6 +76,7 @@ def configure_clock_mode(adc: Max1238, clock_mode: str) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Compare grouped and single-channel reads on the station ADC."""
     args = parse_args(argv)
     adc = build_station_adc()
     try:

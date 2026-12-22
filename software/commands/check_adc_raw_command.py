@@ -24,6 +24,7 @@ time = diagnostic.time
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse and validate the command-line options."""
     parser = argparse.ArgumentParser(description="Read raw MAX1238 channels without outputs.")
     parser.add_argument("--bus", type=int, default=MAX1238_I2C_BUS)
     parser.add_argument("--address", type=lambda value: int(value, 0), default=MAX1238_I2C_ADDR)
@@ -36,6 +37,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Read raw MAX1238 channels once or in watch mode."""
     args = parse_args(argv)
     adc = build_max1238(bus_num=args.bus, address=args.address)
     try:

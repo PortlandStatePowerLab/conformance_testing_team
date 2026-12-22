@@ -31,6 +31,7 @@ DEFAULT_MAX_READING_AGE_SECONDS = 2.0
 
 
 class SnapshotClient(Protocol):
+    """A source of Pi 1 snapshots that must be closed after use."""
     def get_sensor_snapshot(self) -> SensorSnapshot: ...
 
     def close(self) -> None: ...
@@ -219,12 +220,14 @@ def proxy_local_stream(
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """Return the forced-command proxy's parser."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket-path", type=Path, default=DEFAULT_SOCKET_PATH)
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Proxy the local stream for SSH; any other requested command is refused."""
     args = build_parser().parse_args(argv)
     original_command = os.environ.get("SSH_ORIGINAL_COMMAND", "stream").strip()
     if original_command not in ("", "stream"):

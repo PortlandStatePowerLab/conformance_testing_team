@@ -17,6 +17,7 @@ from software.valve.valve_diagnostic import MAX_PULSE_SECONDS, run_valve_diagnos
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse and validate the command-line options."""
     parser = argparse.ArgumentParser(description="Check the WH1 valve relay path.")
     parser.add_argument("--state", choices=("off", "on"), default="on")
     parser.add_argument("--pulse-seconds", type=float, default=0.25)
@@ -27,6 +28,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Drive the valve relay to the requested state; the valve is always cleaned up."""
     args = parse_args(argv)
     valve = build_gpio_valve()
     diagnostic_error: BaseException | None = None

@@ -1,8 +1,13 @@
 """ACS37800 power-chip register access and measurement conversion.
 
 Reads the ACS37800 RMS and power registers over I2C and converts the raw
-codes into engineering units using a station calibration dictionary.
+codes into engineering units using a station calibration dictionary. Loading
+and capturing that calibration lives in ``acs37800_calibration``.
 """
+
+from __future__ import annotations
+
+from typing import Any, NamedTuple, Optional
 
 from software.station.station_hardware_map import ACS37800_I2C_ADDR
 
@@ -23,7 +28,17 @@ NOISE_FLOOR_I_AMPS     = 0.02   # Irms below this -> show 0.0
 # If you want consumed power always positive, keep POWER_ABS=True
 POWER_ABS = True
 
-# ACS37800_REGISTERS for reference (not used in code, but useful for debugging)
+# Calibration (SNS_FINE trim) registers read by get_power_chip_calibration.
+REG_EEPROM_CURRENT_TRIM = 0x0B
+REG_SHADOW_CURRENT_TRIM = 0x1B
+
+# Power outputs are fixed-point fractions of full scale: PACTIVE is signed Q15,
+# PIMAG and PAPPARENT are unsigned Q16; RMS codes are 16-bit.
+RMS_FULL_SCALE_CODES = 2**16
+SIGNED_POWER_FULL_SCALE = float(2**15)
+UNSIGNED_POWER_FULL_SCALE = float(2**16)
+
+# ACS37800 register names (reference tables used by the diagnostics)
 EEPROM_REGISTERS = {
     0x0B: "EEPROM_CURRENT_TRIM_AVERAGING",
     0x0C: "EEPROM_VOLTAGE_OFFSET_AVERAGING",
@@ -55,7 +70,7 @@ LIVE_REGISTERS = {
 }
 
 
-def get_integer_from_u16(x):
+def get_integer_from_u16(x: int) -> int:
     """Convert an integer to an unsigned 16-bit value.
 
     This masks the input to the lower 16 bits and returns the result.
@@ -63,7 +78,7 @@ def get_integer_from_u16(x):
     """
     return x & 0xFFFF
 
-def get_integer_from_s16(x):
+def get_integer_from_s16(x: int) -> int:
     """Convert an integer to a signed 16-bit value.
 
     This masks the input to 16 bits and applies two's complement
@@ -72,7 +87,7 @@ def get_integer_from_s16(x):
     x &= 0xFFFF
     return x - 0x10000 if (x & 0x8000) else x
 
-def get_32_bit_little_endian(bus, reg):
+def get_32_bit_little_endian(bus: Any, reg: int) -> Optional[int]:
     """Read a 32-bit little-endian register from the ACS37800 sensor.
 
     Returns the combined 32-bit value or None if the I2C transaction fails.
@@ -83,7 +98,7 @@ def get_32_bit_little_endian(bus, reg):
         return None
     return b[0] | (b[1] << 8) | (b[2] << 16) | (b[3] << 24)
 
-def get_power_factor_from_11bit_register(raw_power_factor_bits):
+def get_power_factor_from_11bit_register(raw_power_factor_bits: int) -> float:
     """Decode the ACS37800 power-factor field from its 11-bit register value.
 
     The chip stores power factor as a signed 11-bit value with 10 fractional
@@ -94,7 +109,43 @@ def get_power_factor_from_11bit_register(raw_power_factor_bits):
         decoded_value -= 0x800
     return decoded_value / (2**10)
 
-def get_raw_power_register_data(bus):
+
+
+class _MeasurementFields(NamedTuple):
+    """Raw fields unpacked from the three measurement registers (0x20-0x22)."""
+
+    vrms_raw: int
+    irms_raw: int
+    real_power_raw: int
+    pimag_raw: int
+    papparent_raw: int
+    power_factor: float
+    posangle: int
+    pospp: int
+
+
+def _read_measurement_fields(bus: Any) -> Optional[_MeasurementFields]:
+    """Read registers 0x20, 0x21 and 0x22 (always all three) and unpack them."""
+    raw_rms_register = get_32_bit_little_endian(bus, REG_VRMS_REGISTER)
+    raw_power_register = get_32_bit_little_endian(bus, REG_POWER_REGISTER)
+    raw_power_factor_register = get_32_bit_little_endian(bus, REG_POWER_FACTOR_REGISTER)
+    if (raw_rms_register is None) or (raw_power_register is None) or (raw_power_factor_register is None):
+        return None
+
+    pf_11bit = (raw_power_factor_register >> 16) & 0x7FF
+    return _MeasurementFields(
+        vrms_raw=get_integer_from_u16(raw_rms_register),
+        irms_raw=get_integer_from_u16(raw_rms_register >> 16),
+        real_power_raw=get_integer_from_s16(get_integer_from_u16(raw_power_register)),
+        pimag_raw=get_integer_from_u16(raw_power_register >> 16),
+        papparent_raw=get_integer_from_u16(raw_power_factor_register),
+        power_factor=get_power_factor_from_11bit_register(pf_11bit),
+        posangle=(raw_power_factor_register >> 27) & 0x1,
+        pospp=(raw_power_factor_register >> 28) & 0x1,
+    )
+
+
+def get_raw_power_register_data(bus: Any) -> Optional[dict[str, Any]]:
     """Extract all 8 raw sensor values from the ACS37800 registers.
 
     Reads the three 32-bit registers and unpacks all available fields:
@@ -109,162 +160,122 @@ def get_raw_power_register_data(bus):
 
     Returns a dictionary with all raw values, or None if I2C read fails.
     """
-    raw_rms_register = get_32_bit_little_endian(bus, REG_VRMS_REGISTER)
-    raw_power_register = get_32_bit_little_endian(bus, REG_POWER_REGISTER)
-    raw_power_factor_register = get_32_bit_little_endian(bus, REG_POWER_FACTOR_REGISTER)
-
-    if (raw_rms_register is None) or (raw_power_register is None) or (raw_power_factor_register is None):
+    fields = _read_measurement_fields(bus)
+    if fields is None:
         return None
-
-    # Extract all 8 fields from the three registers
-    vrms_raw = get_integer_from_u16(raw_rms_register)
-    irms_raw = get_integer_from_u16(raw_rms_register >> 16)
-
-    real_power_raw = get_integer_from_s16(get_integer_from_u16(raw_power_register))
-    pimag_raw = get_integer_from_u16(raw_power_register >> 16)
-
-    papparent_raw = get_integer_from_u16(raw_power_factor_register)
-    pf_11bit = (raw_power_factor_register >> 16) & 0x7FF
-    pf_decoded = get_power_factor_from_11bit_register(pf_11bit)
-    posangle = (raw_power_factor_register >> 27) & 0x1
-    pospp = (raw_power_factor_register >> 28) & 0x1
-
     return {
-        "vrms_raw": vrms_raw,
-        "irms_raw": irms_raw,
-        "real_power_raw": real_power_raw,
-        "pimag_raw": pimag_raw,
-        "papparent_raw": papparent_raw,
-        "power_factor": pf_decoded,
-        "posangle": posangle,  # 1=leading, 0=lagging
-        "pospp": pospp,  # 1=generated, 0=consumed
+        "vrms_raw": fields.vrms_raw,
+        "irms_raw": fields.irms_raw,
+        "real_power_raw": fields.real_power_raw,
+        "pimag_raw": fields.pimag_raw,
+        "papparent_raw": fields.papparent_raw,
+        "power_factor": fields.power_factor,
+        "posangle": fields.posangle,
+        "pospp": fields.pospp,
     }
 
-def get_power_chip_calibration(bus):
+
+def get_power_chip_calibration(bus: Any) -> Optional[dict[str, int]]:
     """Read the ACS37800 chip's internal calibration registers.
 
     Returns a dictionary containing the raw calibration values for voltage and
     current scaling, or None if I2C read fails.
     """
-    raw_calibration_register = get_32_bit_little_endian(bus, 0x0B)  # Initial SNS_FINE register - calibration register address (bits 18:9)
-    raw_calibration_register2 = get_32_bit_little_endian(bus, 0x1B)  # Initial SNS_FINE register - calibration register address (bits 18:9)
+    # SNS_FINE trim (bits 18:9) in the EEPROM and shadow current-trim registers.
+    raw_calibration_register = get_32_bit_little_endian(bus, REG_EEPROM_CURRENT_TRIM)
+    raw_calibration_register2 = get_32_bit_little_endian(bus, REG_SHADOW_CURRENT_TRIM)
 
     if raw_calibration_register is None or raw_calibration_register2 is None:
         return None
 
-    vrms_scale_raw = get_integer_from_u16(raw_calibration_register)
-    irms_scale_raw = get_integer_from_s16(raw_calibration_register >> 16)
-
     return {
-        "vrms_scale_raw": vrms_scale_raw,
-        "irms_scale_raw": irms_scale_raw,
+        "vrms_scale_raw": get_integer_from_u16(raw_calibration_register),
+        "irms_scale_raw": get_integer_from_s16(raw_calibration_register >> 16),
     }
 
-def read_raw_measurement_values(bus):
-    """Read raw sensor registers without calibration, clamping, or scaling."""
-    raw_rms_register = get_32_bit_little_endian(bus, REG_VRMS_REGISTER)
-    raw_power_register = get_32_bit_little_endian(bus, REG_POWER_REGISTER)
-    raw_power_factor_register = get_32_bit_little_endian(bus, REG_POWER_FACTOR_REGISTER)
 
-    if (raw_rms_register is None) or (raw_power_register is None) or (raw_power_factor_register is None):
-        return None
-
-    vrms_raw = get_integer_from_u16(raw_rms_register)
-    irms_raw = get_integer_from_u16(raw_rms_register >> 16)
-
-    real_power_raw = get_integer_from_s16(get_integer_from_u16(raw_power_register))
-    pimag_raw = get_integer_from_u16(raw_power_register >> 16)
-
-    papparent_raw = get_integer_from_u16(raw_power_factor_register)
-    pf_11bit = (raw_power_factor_register >> 16) & 0x7FF
-    pf = get_power_factor_from_11bit_register(pf_11bit)
-
+def _raw_measurement_dict(
+    fields: _MeasurementFields, vrms_raw: int, irms_raw: int
+) -> dict[str, Any]:
     return {
         "voltage_rms_raw": vrms_raw,
         "current_rms_raw": irms_raw,
-        "real_power_raw": real_power_raw,
-        "reactive_power_raw": pimag_raw,
-        "apparent_power_raw": papparent_raw,
-        "power_factor": pf,
+        "real_power_raw": fields.real_power_raw,
+        "reactive_power_raw": fields.pimag_raw,
+        "apparent_power_raw": fields.papparent_raw,
+        "power_factor": fields.power_factor,
     }
 
-def read_measurement_values(bus, calibration):
+
+def read_raw_measurement_values(bus: Any) -> Optional[dict[str, Any]]:
+    """Read raw sensor registers without calibration, clamping, or scaling."""
+    fields = _read_measurement_fields(bus)
+    if fields is None:
+        return None
+    return _raw_measurement_dict(fields, fields.vrms_raw, fields.irms_raw)
+
+
+def _clamp_to_offset(raw_code: int, offset_code: int, noise_floor_codes: int) -> int:
+    """Snap codes near the zero baseline to it (prevents floating-input ghosts)."""
+    return offset_code if abs(raw_code - offset_code) < noise_floor_codes else raw_code
+
+
+def _scaled_power(
+    fields: _MeasurementFields, calibration: dict[str, Any]
+) -> tuple[Optional[float], Optional[float], Optional[float]]:
+    """Return (real, reactive, apparent) power, or Nones without both scales.
+
+    The calibrated V/code and A/code values define the full-scale line voltage
+    and current that the chip's normalized power outputs are fractions of.
+    """
+    if (calibration["vrms_scale"] is None) or (calibration["irms_scale"] is None):
+        return None, None, None
+    voltage_full_scale = float(calibration["vrms_scale"]) * RMS_FULL_SCALE_CODES
+    current_full_scale = float(calibration["irms_scale"]) * RMS_FULL_SCALE_CODES
+    power_full_scale = voltage_full_scale * current_full_scale
+
+    real_power = (fields.real_power_raw / SIGNED_POWER_FULL_SCALE) * power_full_scale
+    reactive_power = (fields.pimag_raw / UNSIGNED_POWER_FULL_SCALE) * power_full_scale
+    apparent_power = (fields.papparent_raw / UNSIGNED_POWER_FULL_SCALE) * power_full_scale
+    if POWER_ABS:
+        real_power = abs(real_power)
+    return real_power, reactive_power, apparent_power
+
+
+def read_measurement_values(bus: Any, calibration: dict[str, Any]) -> Optional[dict[str, Any]]:
     """Read raw sensor registers and convert them into engineering values.
 
-    Fetches the three ACS37800 registers needed for voltage, current,
-    real power, reactive power, apparent power, power factor. It also collects the angle for current and if the power factor is consuming or generating. Applies raw-domain offset clamping and scaling
-    using the loaded calibration data. Returns a dictionary containing both
-    raw codes and converted values.
+    Applies raw-domain offset clamping, then scaling with the loaded
+    calibration, then engineering-domain noise floors. Values whose scale is
+    not calibrated are None.
+
+    Returns:
+        Raw codes (clamped) plus voltage, current, real, reactive and apparent
+        power and power factor, or None if the I2C read fails.
     """
-    raw_rms_register = get_32_bit_little_endian(bus, REG_VRMS_REGISTER)
-    raw_power_register = get_32_bit_little_endian(bus, REG_POWER_REGISTER)
-    raw_power_factor_register = get_32_bit_little_endian(bus, REG_POWER_FACTOR_REGISTER)
-    #print(f"Raw RMS Register: {raw_rms_register}, Raw Power Register: {raw_power_register}, Raw Power Factor Register: {raw_power_factor_register}")
-    #print(f"Raw register data: {get_raw_power_register_data(bus)}")
-    if (raw_rms_register is None) or (raw_power_register is None) or (raw_power_factor_register is None):
+    fields = _read_measurement_fields(bus)
+    if fields is None:
         return None
 
-    vrms_raw = get_integer_from_u16(raw_rms_register)
-    irms_raw = get_integer_from_u16(raw_rms_register >> 16)
-
-    real_power_raw = get_integer_from_s16(get_integer_from_u16(raw_power_register))
-    pimag_raw = get_integer_from_u16(raw_power_register >> 16)
-
-    papparent_raw = get_integer_from_u16(raw_power_factor_register)
-    pf_11bit = (raw_power_factor_register >> 16) & 0x7FF
-    pf = get_power_factor_from_11bit_register(pf_11bit)
-
-    # ---------- Raw-domain clamping (prevents floating-input ghosts) ----------
     vrms_offset_raw = int(calibration.get("vrms_offset", 0))
     irms_offset_raw = int(calibration.get("irms_offset", 0))
-
-    if abs(vrms_raw - vrms_offset_raw) < NOISE_FLOOR_VRMS_CODES:
-        vrms_raw = vrms_offset_raw
-
-    if abs(irms_raw - irms_offset_raw) < NOISE_FLOOR_IRMS_CODES:
-        irms_raw = irms_offset_raw
-    # ------------------------------------------------------------------------
+    vrms_raw = _clamp_to_offset(fields.vrms_raw, vrms_offset_raw, NOISE_FLOOR_VRMS_CODES)
+    irms_raw = _clamp_to_offset(fields.irms_raw, irms_offset_raw, NOISE_FLOOR_IRMS_CODES)
 
     vrms = None
     if calibration["vrms_scale"] is not None:
         vrms = (vrms_raw - vrms_offset_raw) * float(calibration["vrms_scale"])
-
+        if vrms < NOISE_FLOOR_V_VOLTS:
+            vrms = 0.0
     irms = None
     if calibration["irms_scale"] is not None:
         irms = (irms_raw - irms_offset_raw) * float(calibration["irms_scale"])
+        if abs(irms) < NOISE_FLOOR_I_AMPS:
+            irms = 0.0
 
-    # Engineering-domain clamping
-    if vrms is not None and vrms < NOISE_FLOOR_V_VOLTS:
-        vrms = 0.0
-    if irms is not None and abs(irms) < NOISE_FLOOR_I_AMPS:
-        irms = 0.0
-
-    # Convert the ACS37800 power-register outputs to line-power units.
-    # PACTIVE is signed Q15. PIMAG and PAPPARENT are unsigned Q16.
-    # The calibrated V/code and A/code values define the corresponding
-    # full-scale line voltage and current for the normalized chip outputs.
-    real_power = None
-    reactive_power = None
-    apparent_power = None
-    if (calibration["vrms_scale"] is not None) and (calibration["irms_scale"] is not None):
-        voltage_full_scale = float(calibration["vrms_scale"]) * (2**16)
-        current_full_scale = float(calibration["irms_scale"]) * (2**16)
-        power_full_scale = voltage_full_scale * current_full_scale
-
-        real_power = (real_power_raw / float(2**15)) * power_full_scale
-        reactive_power = (pimag_raw / float(2**16)) * power_full_scale
-        apparent_power = (papparent_raw / float(2**16)) * power_full_scale
-
-        if POWER_ABS:
-            real_power = abs(real_power)
-
+    real_power, reactive_power, apparent_power = _scaled_power(fields, calibration)
     return {
-        "voltage_rms_raw": vrms_raw,
-        "current_rms_raw": irms_raw,
-        "real_power_raw": real_power_raw,
-        "reactive_power_raw": pimag_raw,
-        "apparent_power_raw": papparent_raw,
-        "power_factor": pf,
+        **_raw_measurement_dict(fields, vrms_raw, irms_raw),
         "voltage_rms": vrms,
         "current_rms": irms,
         "real_power": real_power,
@@ -272,9 +283,7 @@ def read_measurement_values(bus, calibration):
         "apparent_power": apparent_power,
     }
 
-def get_power_data(bus, calibration):
-    """Read the current power data from the ACS37800 sensor.
 
-    Returns a dictionary containing both raw codes and converted values.
-    """
+def get_power_data(bus: Any, calibration: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Alias of ``read_measurement_values`` kept for the diagnostics helpers."""
     return read_measurement_values(bus, calibration)

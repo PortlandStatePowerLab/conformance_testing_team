@@ -23,6 +23,7 @@ from software.station.station_identity import station_number
 
 
 class SensorSnapshotReader(Protocol):
+    """Anything that returns station sensor snapshots."""
     def get_sensor_snapshot(self) -> SensorSnapshot: ...
 
 class CloseableResource(Protocol):

@@ -58,21 +58,16 @@ class WatchRuntimeStats:
         flow_raw_counts = snapshot.flow_raw_counts
         self.snapshot_count += 1
 
-        if self.min_flow_raw_counts is None:
-            self.min_flow_raw_counts = flow_raw_counts
-        else:
-            self.min_flow_raw_counts = min(
-                self.min_flow_raw_counts,
-                flow_raw_counts,
-            )
-
-        if self.max_flow_raw_counts is None:
-            self.max_flow_raw_counts = flow_raw_counts
-        else:
-            self.max_flow_raw_counts = max(
-                self.max_flow_raw_counts,
-                flow_raw_counts,
-            )
+        self.min_flow_raw_counts = (
+            flow_raw_counts
+            if self.min_flow_raw_counts is None
+            else min(self.min_flow_raw_counts, flow_raw_counts)
+        )
+        self.max_flow_raw_counts = (
+            flow_raw_counts
+            if self.max_flow_raw_counts is None
+            else max(self.max_flow_raw_counts, flow_raw_counts)
+        )
 
     # Calculates elapsed watch runtime from ``now_monotonic_s``.
     def elapsed_s(self, now_monotonic_s: float) -> float:
