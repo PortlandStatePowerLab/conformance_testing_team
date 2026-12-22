@@ -31,6 +31,9 @@ implementation details.
 
 An interface defines operations; a driver touches GPIO; a builder configures hardware; a diagnostic verifies behavior.
 
+The pin number comes from `VALVE_PIN` in `software/station/station_hardware_map.py`.
+The builder sets the pin LOW (valve closed) before returning the driver.
+
 ## Usage
 
 Workflows depend on the `Valve` protocol. Hardware composition and operator commands construct
