@@ -1,4 +1,8 @@
-"""Name, derive, validate, save, and load schedule-editor CSV files."""
+"""Name, derive, validate, save, and load schedule-editor CSV files.
+
+Validation always goes through schedule_parser.load_schedule so the editor and
+the runner accept exactly the same schedules.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +14,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from software.gui.station_info import editor_metadata
+from software.gui.station_info import editor_actions
 from software.scheduling.schedule_parser import (
     DRAW_EXTENDED_SCHEDULE_COLUMNS,
     load_schedule,
@@ -63,6 +67,7 @@ GUI_SCHEDULE_COLUMNS = DRAW_EXTENDED_SCHEDULE_COLUMNS + ("automatic_outside_comm
 
 
 def _canonical_rows(value: Any) -> list[dict[str, str]]:
+    """Check browser rows are objects with known fields; fill missing ones with ''."""
     if not isinstance(value, list) or not value:
         raise ValueError("schedule must contain at least one row")
     rows: list[dict[str, str]] = []
@@ -85,7 +90,7 @@ def derive_rows(value: Any) -> list[dict[str, str]]:
     """Derive technical canonical fields from each user-selected action."""
     rows = _canonical_rows(value)
     action_counts: Counter[str] = Counter()
-    metadata = {item["action"]: item for item in editor_metadata()["actions"]}
+    metadata = {item["action"]: item for item in editor_actions()}
     for row in rows:
         action = row["action"].strip().lower()
         details = metadata.get(action)
@@ -106,6 +111,7 @@ def derive_rows(value: Any) -> list[dict[str, str]]:
 
 
 def _write_rows(path: Path, rows: list[dict[str, str]]) -> None:
+    """Write rows as a GUI-format schedule CSV (LF line endings)."""
     with path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(
             handle, fieldnames=GUI_SCHEDULE_COLUMNS, lineterminator="\n"
@@ -115,6 +121,7 @@ def _write_rows(path: Path, rows: list[dict[str, str]]) -> None:
 
 
 def _schedule_summary(events: list[ScheduleEvent]) -> dict[str, Any]:
+    """Summarize validated events for the editor's status line."""
     test_end = next(event for event in events if event.event_type == "test")
     return {
         "automatic_outside_communication": all(event.automatic_outside_communication for event in events),
@@ -132,15 +139,9 @@ def validate_rows(value: Any) -> tuple[list[dict[str, str]], dict[str, Any]]:
     rows = derive_rows(value)
     temporary_path: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", newline="", suffix=".csv", delete=False
-        ) as handle:
+        with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as handle:
             temporary_path = Path(handle.name)
-            writer = csv.DictWriter(
-                handle, fieldnames=GUI_SCHEDULE_COLUMNS, lineterminator="\n"
-            )
-            writer.writeheader()
-            writer.writerows(rows)
+        _write_rows(temporary_path, rows)
         events = load_schedule(temporary_path)
     finally:
         if temporary_path is not None:
@@ -182,6 +183,7 @@ def save_schedule(
 
 
 def load_schedule_rows(path: Path) -> list[dict[str, str]]:
+    """Validate a saved schedule, then return its raw CSV rows for the editor."""
     load_schedule(path)
     with path.open("r", encoding="utf-8-sig", newline="") as handle:
         return [dict(row) for row in csv.DictReader(handle)]
