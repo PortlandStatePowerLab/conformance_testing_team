@@ -21,9 +21,6 @@ from software.plots.run_plot import (  # noqa: E402
     run_window,
 )
 from software.plots.run_plot_water import (  # noqa: E402
-    FLOW_STARTUP_SECONDS,
-    STATUS_COLORS,
-    WATER_COLOR,
     add_water_axis,
     draw_status_segments,
     drop_isolated_state5,
