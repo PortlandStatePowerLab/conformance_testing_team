@@ -8,15 +8,21 @@ import sys
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # repo root
 
-from software.plots.paper.paper_style import equipment_name, paper_figure, save_paper, compact_clock_labels
+from software.plots.paper.paper_style import (
+    compact_clock_labels,
+    draw_state_change_dividers,
+    equipment_name,
+    paper_figure,
+    save_paper,
+)
 from software.plots.run_plot import _duck_curve_display_start, _shift
 from software.plots.state_verification_plot import load_verification_data, verification_status, _segments, StateReport
-from software.plots.run_plot_water import STATUS_COLORS
+from software.plots.plot_common import STATUS_COLORS
 from software.plots.time_axis import apply_even_clock_ticks
-from software.plots.paper.paper_style import draw_state_change_dividers
 
 
 def plot_paper_state_verification(run_directory, *, width=3.5, height=3.2):
+    """Build command, reported-state, and verification bands (isolated errors kept)."""
     data = load_verification_data(run_directory)
     start = min(data.reports[0].timestamp, data.phases[0].timestamp)
     end = max(data.reports[-1].timestamp, data.phases[-1].timestamp)

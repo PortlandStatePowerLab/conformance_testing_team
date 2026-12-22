@@ -11,6 +11,7 @@ from software.plots.paper.paper_overlay_plot import main, plot_paper_overlay
 
 
 def plot_paper_flow_power(run_directory, *, width=3.5, height=2.8):
+    """Return the paper overlay figure for the ``flow_power`` series."""
     return plot_paper_overlay(
         run_directory, series="flow_power", width=width, height=height
     )

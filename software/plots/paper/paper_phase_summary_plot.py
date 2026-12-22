@@ -14,6 +14,11 @@ from matplotlib.ticker import MaxNLocator
 
 
 def plot_paper_phase_summary(run_directory, *, width=3.5, height=2.6):
+    """Build a horizontal bar per phase showing its EnergyTake change.
+
+    Raises:
+        ValueError: if no phase summary could be calculated.
+    """
     summaries = summarize_run_phases(run_directory)
     if not summaries:
         raise ValueError("no phase summaries found")

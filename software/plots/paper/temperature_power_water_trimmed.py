@@ -19,13 +19,19 @@ from software.plots.time_axis import apply_clock_ticks
 from software.plots.water_draw_temperature import load_draws
 
 OUTPUT_NAME = "temperature_power_water_trimmed.png"
+TRIM_AFTER_LAST_DRAW_MINUTES = 30
 
 
 def cutoff_timestamp(directory: Path) -> datetime:
+    """Return 30 minutes after the latest draw stop.
+
+    Raises:
+        ValueError: if the run has no recorded water draws.
+    """
     draws = load_draws(directory)
     if not draws:
         raise ValueError("no recorded water draws with stop times found")
-    return max(draw.stop for draw in draws) + timedelta(minutes=30)
+    return max(draw.stop for draw in draws) + timedelta(minutes=TRIM_AFTER_LAST_DRAW_MINUTES)
 
 
 def _recenter_band_labels(axis, left: float, right: float) -> None:
@@ -48,6 +54,7 @@ def _recenter_band_labels(axis, left: float, right: float) -> None:
 
 
 def build_figure(directory: Path):
+    """Build the full temperature/power/water figure, then trim its x-range."""
     directory = Path(directory).resolve()
     cutoff = cutoff_timestamp(directory)
     data = load_run_plot_data(directory)
@@ -70,6 +77,7 @@ def build_figure(directory: Path):
 
 
 def generate(directory: Path, output_path: Path | None = None) -> Path:
+    """Save the trimmed figure and return its path."""
     directory = Path(directory).resolve()
     figure = build_figure(directory)
     destination = Path(output_path or directory / OUTPUT_NAME).resolve()

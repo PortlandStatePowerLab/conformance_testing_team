@@ -11,6 +11,7 @@ from software.plots.paper.paper_overlay_plot import main, plot_paper_overlay
 
 
 def plot_paper_temperature_power(run_directory, *, width=3.5, height=2.8):
+    """Return the paper overlay figure for the ``temperature_power`` series."""
     return plot_paper_overlay(
         run_directory, series="temperature_power", width=width, height=height
     )

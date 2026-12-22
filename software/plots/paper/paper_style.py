@@ -1,4 +1,4 @@
-"""Shared final-print sizing and export for single-column paper figures."""
+"""Shared final-print sizing, export, and run bands for single-column paper figures."""
 
 import json
 import re
@@ -10,8 +10,20 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator
 from matplotlib.dates import DateFormatter
 
+from software.plots.plot_common import STATUS_COLORS, phase_color
+from software.plots.state_verification_plot import StateReport, _segments, verification_status
+
+# Fraction of the run a state segment must span to carry a label.
+STATE_LABEL_MIN_FRACTION = .15
+# A first phase acknowledged this soon after the start is drawn from the start.
+OPENING_PHASE_SNAP_SECONDS = 60
+PAPER_DPI = 300
+# Horizontal margin (inches) left between the content and the page edges.
+PAGE_EDGE_MARGIN_IN = 0.025
+
 
 def compact_clock_labels(axis):
+    """Use 24-hour labels and keep the end labels inside the axis."""
     axis.xaxis.set_major_formatter(DateFormatter("%H:%M"))
     labels = axis.get_xticklabels()
     if labels:
@@ -28,6 +40,7 @@ def draw_state_change_dividers(axis, reports, shift):
 
 
 def paper_figure(width, height):
+    """Create an off-screen figure of the final printed size in inches."""
     if width <= 0 or height <= 0:
         raise ValueError("figure dimensions must be positive")
     with rc_context({"font.size": 9, "axes.labelsize": 9,
@@ -39,6 +52,7 @@ def paper_figure(width, height):
 
 
 def equipment_name(directory):
+    """Return "<test name> — <heater display name>" for a figure title."""
     directory = Path(directory)
     path = Path(directory) / "equipment.json"
     name = ""
@@ -51,6 +65,7 @@ def equipment_name(directory):
 
 
 def style_axis(axis):
+    """Apply the paper tick, label, spine, and grid sizes to an axis."""
     axis.tick_params(labelsize=8, width=0.6, length=3)
     axis.yaxis.label.set_size(9)
     axis.xaxis.label.set_size(9)
@@ -68,8 +83,8 @@ def save_paper(figure, directory, stem, output_directory=None, *, finalize_layou
     for _ in range(3):
         figure.canvas.draw()
         bounds = figure.get_tightbbox(figure.canvas.get_renderer())
-        left = figure.subplotpars.left + (0.025 - bounds.x0) / width
-        right = figure.subplotpars.right + (width - 0.025 - bounds.x1) / width
+        left = figure.subplotpars.left + (PAGE_EDGE_MARGIN_IN - bounds.x0) / width
+        right = figure.subplotpars.right + (width - PAGE_EDGE_MARGIN_IN - bounds.x1) / width
         if 0 < left < right < 1:
             figure.subplots_adjust(left=left, right=right)
     if finalize_layout is not None:
@@ -80,6 +95,61 @@ def save_paper(figure, directory, stem, output_directory=None, *, finalize_layou
     for extension in ("pdf", "png"):
         path = destination / f"{stem}.{extension}"
         with rc_context({"pdf.fonttype": 42}):
-            figure.savefig(path, dpi=300)
+            figure.savefig(path, dpi=PAPER_DPI)
         paths.append(path)
     return tuple(paths)
+
+
+def draw_phase_bands(phases, start, end, shift, header, panels, *, header_fill="color",
+                     rejected_suffix="\nRejected", clip_labels=False):
+    """Shade command phases in the header strip and, faintly, in each panel.
+
+    Args:
+        phases: time-sorted expected phases; the last one runs to ``end``.
+        shift: maps a recorded timestamp onto the display clock.
+        header_fill: ``axvspan`` keyword for the header color ("color" or "facecolor").
+        rejected_suffix: appended to a rejected phase's name.
+    """
+    for index, phase in enumerate(phases):
+        begin = (start if index == 0 and (phase.timestamp - start).total_seconds()
+                 <= OPENING_PHASE_SNAP_SECONDS else phase.timestamp)
+        finish = phases[index + 1].timestamp if index + 1 < len(phases) else end
+        color = phase_color(phase.name, phase.accepted)
+        header.axvspan(shift(begin), shift(finish), **{header_fill: color})
+        for axis in panels:
+            axis.axvspan(shift(begin), shift(finish), color=color, alpha=.22, zorder=0)
+            axis.axvline(shift(begin), color="0.4", linewidth=.4, alpha=.5)
+        header.axvline(shift(begin), color="0.4", linewidth=.5)
+        header.text(shift(begin + (finish - begin) / 2), .5,
+                    phase.name + ("" if phase.accepted else rejected_suffix),
+                    ha="center", va="center", fontsize=8, clip_on=clip_labels)
+
+
+def visible_state_reports(verification, start, end, *, drop_isolated_state5):
+    """Return reports inside [start, end) and before the verification end.
+
+    With ``drop_isolated_state5``, single SGD-error reports between two
+    identical states are removed (as on the screen plots).
+    """
+    from software.plots.run_plot_water import drop_isolated_state5 as drop
+
+    reports = [r for r in verification.reports if start <= r.timestamp < end
+               and (verification.verification_end is None or r.timestamp < verification.verification_end)]
+    return drop(reports) if drop_isolated_state5 else reports
+
+
+def draw_state_band(axis, reports, verification, start, end, shift, *, dividers=False):
+    """Shade each report's verification status and label the long segments."""
+    verification_end = min(end, verification.verification_end or end)
+    for index, report in enumerate(reports):
+        finish = reports[index + 1].timestamp if index + 1 < len(reports) else verification_end
+        axis.axvspan(shift(report.timestamp), shift(finish), linewidth=0,
+                     color=STATUS_COLORS[verification_status(report, verification.phases)])
+    statuses = tuple(StateReport(r.timestamp, r.code, verification_status(r, verification.phases))
+                     for r in reports)
+    if dividers:
+        draw_state_change_dividers(axis, reports, shift)
+    for begin, finish, report in _segments(statuses, lambda r: r.name, verification_end):
+        if (finish - begin).total_seconds() >= (end - start).total_seconds() * STATE_LABEL_MIN_FRACTION:
+            axis.text(shift(begin + (finish - begin) / 2), .5, report.name,
+                      ha="center", va="center", fontsize=8, clip_on=True)
