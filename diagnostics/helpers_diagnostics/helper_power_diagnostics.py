@@ -1,10 +1,15 @@
+"""Register reads and decoders for the read-only ACS37800 diagnostic.
+
+Reads EEPROM, shadow and live ACS37800 registers and decodes every field into
+JSON-friendly dictionaries for ``power_chip_acs37800_diagnostics``. Never
+writes chip registers. Measurement scaling lives in ``software.power``.
+"""
+
 from __future__ import annotations
 
 import argparse
-import json
 import re
 import socket
-import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -12,32 +17,21 @@ from typing import Any, Callable
 
 from smbus2 import SMBus
 
-# -----------------------------
-# Helpers
-# -----------------------------
-from software.power.acs37800_calibration import (
-    get_calibration_from_JSON,
-    set_calibration,
-    calibrate,
-)
 from software.power.acs37800_driver import (
-    #get_integer_from_u16,
-    #get_integer_from_s16,
-    #get_32_bit_little_endian,
-    get_power_data,
-    #get_power_factor_from_11bit_register,
-    read_measurement_values,
+    EEPROM_REGISTERS,
+    LIVE_REGISTERS,
+    SHADOW_REGISTERS,
+    get_integer_from_s16,
+    get_integer_from_u16,
+    get_power_factor_from_11bit_register,
 )
-from software.station.station_hardware_map import (
-        ACS37800_I2C_BUS as I2C_BUS,
-        ACS37800_I2C_ADDR,
-)
+from software.station.station_hardware_map import ACS37800_I2C_ADDR
 
 OUTPUT_FOLDER = Path("power_diagnostics")
 
 
 def get_pi_number():
-    # Get the current hostname safely
+    """Print and return the trailing digits of the hostname, or None if absent."""
     hostname = socket.gethostname()  # e.g., "WH-station12"
 
     # Match one or more digits strictly at the end of the string
@@ -52,48 +46,6 @@ def get_pi_number():
         print("ERROR: Could not find a station number at the end of the hostname.")
 
 
-EEPROM_REGISTERS = {
-    0x0B: "EEPROM_CURRENT_TRIM_AVERAGING",
-    0x0C: "EEPROM_VOLTAGE_OFFSET_AVERAGING",
-    0x0D: "EEPROM_PHASE_DELAY_OVERCURRENT",
-    0x0E: "EEPROM_VOLTAGE_EVENTS_ZERO_CROSSING",
-    0x0F: "EEPROM_RMS_WINDOW_DIO_I2C",
-}
-
-SHADOW_REGISTERS = {
-    0x1B: "SHADOW_CURRENT_TRIM_AVERAGING",
-    0x1C: "SHADOW_VOLTAGE_OFFSET_AVERAGING",
-    0x1D: "SHADOW_PHASE_DELAY_OVERCURRENT",
-    0x1E: "SHADOW_VOLTAGE_EVENTS_ZERO_CROSSING",
-    0x1F: "SHADOW_RMS_WINDOW_DIO_I2C",
-}
-
-LIVE_REGISTERS = {
-    0x20: "VRMS_IRMS",
-    0x21: "PACTIVE_PIMAG",
-    0x22: "PAPPARENT_PFACTOR_FLAGS",
-    0x25: "NUMPTSOUT",
-    0x26: "RMS_AVERAGE_STAGE_1",
-    0x27: "RMS_AVERAGE_STAGE_2",
-    0x28: "PACTIVE_AVERAGE_STAGE_1",
-    0x29: "PACTIVE_AVERAGE_STAGE_2",
-    0x2A: "VCODES_ICODES",
-    0x2C: "PINSTANT",
-    0x2D: "STATUS_FLAGS",
-}
-
-
-def get_integer_from_u16(x: int) -> int:
-    """Return the lower 16 bits as an unsigned integer."""
-    return x & 0xFFFF
-
-
-def get_integer_from_s16(x: int) -> int:
-    """Convert the lower 16 bits to signed two's-complement."""
-    x &= 0xFFFF
-    return x - 0x10000 if (x & 0x8000) else x
-
-
 def sign_extend(value: int, width: int) -> int:
     """Interpret value as a signed two's-complement integer of width bits."""
     mask = (1 << width) - 1
@@ -106,11 +58,6 @@ def extract_bits(value: int, msb: int, lsb: int) -> int:
     """Extract an inclusive bit range, for example bits 18:9."""
     width = msb - lsb + 1
     return (value >> lsb) & ((1 << width) - 1)
-
-
-def get_power_factor_from_11bit_register(raw_bits: int) -> float:
-    """Decode PFACTOR as signed 11-bit fixed point with 10 fractional bits."""
-    return sign_extend(raw_bits, 11) / (2**10)
 
 
 def get_32_bit_little_endian(
@@ -139,6 +86,7 @@ def get_32_bit_little_endian(
 
 
 def raw_record(address: int, name: str, value: int) -> dict[str, Any]:
+    """Return the raw hex/unsigned/byte views of one register value."""
     return {
         "address": f"0x{address:02X}",
         "name": name,
@@ -159,12 +107,14 @@ ECC_MEANING = {0: "No error", 1: "Error detected and corrected", 2: "Uncorrectab
 
 
 def add_ecc(result: dict[str, Any], value: int) -> None:
+    """Add the EEPROM-only ECC and reserved-bit fields to ``result``."""
     ecc = extract_bits(value, 27, 26)
     result["ECC"] = {"bits": "27:26", "value": ecc, "meaning": ECC_MEANING[ecc]}
     result["EEPROM_BITS_31_28"] = {"bits": "31:28", "value": extract_bits(value, 31, 28), "meaning": "Datasheet: no meaning"}
 
 
 def decode_register_0b_1b(value: int, *, eeprom: bool) -> dict[str, Any]:
+    """Decode current trim and averaging selection (0x0B / 0x1B)."""
     qvo_raw = extract_bits(value, 8, 0)
     sns_raw = extract_bits(value, 18, 9)
     crs_sns = extract_bits(value, 21, 19)
@@ -181,6 +131,7 @@ def decode_register_0b_1b(value: int, *, eeprom: bool) -> dict[str, Any]:
 
 
 def decode_register_0c_1c(value: int, *, eeprom: bool) -> dict[str, Any]:
+    """Decode RMS averaging and voltage offset (0x0C / 0x1C)."""
     v_offset_raw = extract_bits(value, 24, 17)
     result = {
         "RMS_AVG_1": {"bits": "6:0", "value": extract_bits(value, 6, 0)},
@@ -193,6 +144,7 @@ def decode_register_0c_1c(value: int, *, eeprom: bool) -> dict[str, Any]:
 
 
 def decode_register_0d_1d(value: int, *, eeprom: bool) -> dict[str, Any]:
+    """Decode phase delay and overcurrent fault settings (0x0D / 0x1D)."""
     fltdly = extract_bits(value, 23, 21)
     ichan = extract_bits(value, 7, 7)
     result = {
@@ -207,6 +159,7 @@ def decode_register_0d_1d(value: int, *, eeprom: bool) -> dict[str, Any]:
 
 
 def decode_register_0e_1e(value: int, *, eeprom: bool) -> dict[str, Any]:
+    """Decode voltage-event and zero-crossing settings (0x0E / 0x1E)."""
     delaycnt = extract_bits(value, 20, 20)
     result = {
         "VEVENT_CYCS": {"bits": "5:0", "raw": extract_bits(value, 5, 0), "effective_cycles": extract_bits(value, 5, 0) + 1},
@@ -224,6 +177,7 @@ def decode_register_0e_1e(value: int, *, eeprom: bool) -> dict[str, Any]:
 
 
 def decode_register_0f_1f(value: int, *, eeprom: bool) -> dict[str, Any]:
+    """Decode I2C address, DIO selection and RMS window (0x0F / 0x1F)."""
     bypass = extract_bits(value, 24, 24)
     result = {
         "I2C_SLV_ADDR": {"bits": "8:2", "value": extract_bits(value, 8, 2), "hex": f"0x{extract_bits(value, 8, 2):02X}"},
@@ -248,6 +202,7 @@ CONFIG_DECODERS: dict[int, Callable[..., dict[str, Any]]] = {
 
 
 def decode_live_register(address: int, value: int) -> dict[str, Any]:
+    """Decode one live measurement/status register; unknown addresses give {}."""
     if address == 0x20:
         return {
             "VRMS": {"bits": "15:0", "raw": get_integer_from_u16(value), "type": "unsigned 16-bit, 16 fractional bits"},
@@ -303,6 +258,7 @@ def decode_live_register(address: int, value: int) -> dict[str, Any]:
 
 
 def read_configuration(bus: SMBus) -> dict[str, Any]:
+    """Read and decode all EEPROM and shadow registers and compare their config bits."""
     eeprom: dict[str, Any] = {}
     shadow: dict[str, Any] = {}
     for address, name in EEPROM_REGISTERS.items():
@@ -331,6 +287,7 @@ def read_configuration(bus: SMBus) -> dict[str, Any]:
 
 
 def read_live_snapshot(bus: SMBus) -> dict[str, Any]:
+    """Read and decode every live register once, with a timestamp."""
     registers: dict[str, Any] = {}
     for address, name in LIVE_REGISTERS.items():
         value = get_32_bit_little_endian(bus, address)
@@ -341,6 +298,7 @@ def read_live_snapshot(bus: SMBus) -> dict[str, Any]:
 
 
 def read_instantaneous_burst(bus: SMBus, sample_count: int, sample_delay_s: float) -> list[dict[str, Any]]:
+    """Read ``sample_count`` instantaneous VCODES/ICODES/PINSTANT samples."""
     samples: list[dict[str, Any]] = []
     for index in range(sample_count):
         raw_vi = get_32_bit_little_endian(bus, 0x2A)
@@ -360,6 +318,7 @@ def read_instantaneous_burst(bus: SMBus, sample_count: int, sample_delay_s: floa
 
 
 def print_configuration_summary(configuration: dict[str, Any]) -> None:
+    """Print register values, EEPROM/shadow agreement and key current settings."""
     print("\n=== EEPROM AND SHADOW CONFIGURATION ===")
     for section_name in ("eeprom", "shadow"):
         print(f"\n{section_name.upper()}")
@@ -379,6 +338,7 @@ def print_configuration_summary(configuration: dict[str, Any]) -> None:
 
 
 def print_live_snapshot(snapshot: dict[str, Any]) -> None:
+    """Print the main fields of one live snapshot."""
     regs = snapshot["registers"]
     r20, r21, r22 = regs["0x20"]["decoded"], regs["0x21"]["decoded"], regs["0x22"]["decoded"]
     r25, r2d = regs["0x25"]["decoded"], regs["0x2D"]["decoded"]
@@ -391,6 +351,7 @@ def print_live_snapshot(snapshot: dict[str, Any]) -> None:
 
 
 def parse_args() -> argparse.Namespace:
+    """Parse the diagnostic's sample counts, delays and output folder."""
     parser = argparse.ArgumentParser(description="Read-only ACS37800 power-chip diagnostic utility")
     parser.add_argument("--samples", type=int, default=10, help="Complete live snapshots (default: 10)")
     parser.add_argument("--interval", type=float, default=0.5, help="Seconds between snapshots (default: 0.5)")
