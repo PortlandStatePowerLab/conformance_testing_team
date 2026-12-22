@@ -314,6 +314,7 @@ class _DrawLog:
         volume_gal: float,
         snapshot: SensorSnapshot | None,
     ) -> None:
+        """Write one row and flush it to disk."""
         self._writer.writerow(
             _row(
                 event_id=self._args.event_id,
@@ -340,6 +341,7 @@ class _DrawProgress:
     exit_code: int = EXIT_SENSOR_ERROR
 
     def finish(self, stop_reason: str, exit_code: int) -> None:
+        """Record why the draw ended and the process exit code."""
         self.stop_reason = stop_reason
         self.exit_code = exit_code
 
@@ -352,6 +354,7 @@ class _DrawHardware:
         self.sensor_session: Any = None
 
     def open(self, args: argparse.Namespace) -> None:
+        """Build the valve first, then the sensor session (as before the split)."""
         self.valve = build_gpio_valve()
         self.sensor_session = build_station_sensor_session(
             configuration_path=args.sensor_configuration,

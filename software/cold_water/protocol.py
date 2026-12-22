@@ -17,6 +17,7 @@ SOURCE_STATION = "WH-station1"
 
 
 def hello_message(sample_period_seconds: float) -> dict[str, Any]:
+    """Return the greeting sent to each new client."""
     return {
         "message_type": "hello",
         "protocol_version": PROTOCOL_VERSION,
@@ -32,6 +33,7 @@ def reading_message(
     *,
     sequence: int,
 ) -> dict[str, Any]:
+    """Return the broadcast message carrying one complete snapshot."""
     return {
         "message_type": "reading",
         "protocol_version": PROTOCOL_VERSION,
@@ -44,6 +46,7 @@ def reading_message(
 
 
 def error_message(*, sequence: int, error: BaseException) -> dict[str, Any]:
+    """Return the health message broadcast when a sensor read fails."""
     return {
         "message_type": "health",
         "protocol_version": PROTOCOL_VERSION,
@@ -57,12 +60,14 @@ def error_message(*, sequence: int, error: BaseException) -> dict[str, Any]:
 
 
 def encode_message(message: dict[str, Any]) -> bytes:
+    """Serialize one message as a compact NDJSON line (NaN is rejected)."""
     return (
         json.dumps(message, separators=(",", ":"), allow_nan=False) + "\n"
     ).encode("utf-8")
 
 
 def decode_message(line: bytes | str) -> dict[str, Any]:
+    """Parse one NDJSON line and check its protocol version and source station."""
     text = line.decode("utf-8") if isinstance(line, bytes) else line
     message = json.loads(text)
     if not isinstance(message, dict):
@@ -79,6 +84,7 @@ def message_age_seconds(
     *,
     now: datetime,
 ) -> float:
+    """Seconds between the message's timestamp (which must carry an offset) and ``now``."""
     timestamp = datetime.fromisoformat(str(message["timestamp_pacific"]))
     if timestamp.tzinfo is None or timestamp.utcoffset() is None:
         raise ValueError("cold-water timestamp must include a UTC offset")
@@ -86,6 +92,7 @@ def message_age_seconds(
 
 
 def snapshot_from_reading(message: dict[str, Any]) -> SensorSnapshot:
+    """Rebuild a SensorSnapshot from a healthy reading message; raise otherwise."""
     if message.get("message_type") != "reading" or message.get("status") != "ok":
         raise RuntimeError(
             f"cold-water service is not healthy: {message.get('status')}"
