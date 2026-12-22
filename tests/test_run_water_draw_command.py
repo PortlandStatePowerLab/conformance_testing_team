@@ -134,5 +134,27 @@ class RunWaterDrawCommandTest(unittest.TestCase):
         )
 
 
+    def test_successful_draw_raises_first_cleanup_error_with_note(self) -> None:
+        _, session, valve = self._resources()
+        valve_error = RuntimeError("valve cleanup failed")
+        session_error = RuntimeError("session cleanup failed")
+        valve.cleanup.side_effect = valve_error
+        session.close.side_effect = session_error
+        with (
+            patch.object(run_water_draw_command, "build_station_sensor_session", return_value=session),
+            patch.object(run_water_draw_command, "build_gpio_valve", return_value=valve),
+            patch.object(run_water_draw_command, "run_controlled_water_draw"),
+        ):
+            with self.assertRaises(RuntimeError) as raised:
+                run_water_draw_command.main(["--target-gal", "1"])
+
+        self.assertIs(raised.exception, valve_error)
+        self.assertEqual(
+            valve_error.__notes__,
+            [f"Sensor session cleanup also failed: {session_error!r}"],
+        )
+        session.close.assert_called_once_with()
+
+
 if __name__ == "__main__":
     unittest.main()
