@@ -2,7 +2,28 @@
 
 WH-station1 is the only owner of its MAX1238. The on-demand snapshot service
 reads the complete Pi 1 sensor group and publishes versioned newline-delimited
-JSON through a local Unix socket.
+JSON through a local Unix socket. This lets all four stations run tests at the
+same time without more than one process owning the Pi 1 MAX1238.
+
+```mermaid
+flowchart LR
+    socket["cold-water.socket<br/>/run/cold-water/cold-water.sock"] -->|"first client starts"| service["service.py<br/>(owns Pi 1 MAX1238)"]
+    service -->|"NDJSON snapshots"| socket
+    socket -->|"LocalSnapshotClient"| pi1["WH-station1 draws"]
+    socket -->|"cold-water-ssh-proxy"| ssh["restricted SSH<br/>(coldwater account)"]
+    ssh -->|"SshSnapshotClient"| others["WH-station2..4 draws<br/>(cold fields only)"]
+```
+
+| Module | Role |
+|---|---|
+| `protocol.py` | Versioned NDJSON snapshot format and validation |
+| `service.py` | Pi 1 acquisition loop that broadcasts to all clients (`python -m software.cold_water.service`, started by systemd) |
+| `client.py` | `LocalSnapshotClient` (Unix socket) and `SshSnapshotClient` (restricted SSH) |
+| `station_sensor_source.py` | `build_station_sensor_session()`: the right local/remote sensor reader for stations 1-4 |
+| `unix_socket_helper.py` | Platform check for Unix-domain sockets |
+
+`client.py` and `service.py` run only with `python -m` (no file-path shim).
+The unit files and proxy are in `systemd/`.
 
 - WH-station1 water draws consume the complete snapshot locally.
 - WH-station2 through WH-station4 retain their local hot, flow, and ambient

@@ -25,7 +25,34 @@ The hardware-specific `Max1238` class, the configuration decisions, start-up tim
 and the diagnostic helpers are private implementation details.
 
 Station-specific I2C bus number and MAX1238 device address selection are wiring details
-that belong in `software/station/station_adc_builder.py`
+that belong in `software/station/station_adc_builder.py`.
+
+## Composition boundary
+
+Station-specific connection facts (bus and address) stop at
+`station_adc_builder.py`. Everything in this package works for any bus and
+address its caller passes.
+
+```mermaid
+flowchart LR
+    map["station/station_hardware_map.py<br/>MAX1238_I2C_BUS = 1, ADDR = 0x35"]
+    station["station/station_adc_builder.py<br/>build_station_adc()"]
+    users["sensor-check, adc-acquisition-compare,<br/>cold_water service and sensor source,<br/>flow calibration"]
+    raw["adc-raw<br/>(--bus / --address overrides)"]
+    builder["max1238_builder.py<br/>build_max1238(bus, address)"]
+    driver["max1238_driver.py<br/>Max1238"]
+    reader["sensors.SensorReader"]
+    diag["adc_*_diagnostic.py"]
+    i2c["smbus2 / Linux I2C"]
+    users -->|"calls"| station
+    map -->|"bus + address"| station
+    station -->|"mapped bus/address"| builder
+    raw -->|"direct low-level call"| builder
+    builder -->|"constructs + configures"| driver
+    driver -->|"SensorAdc object, injected"| reader
+    driver -->|"used directly"| diag
+    driver -->|"opens bus"| i2c
+```
 
 ## Does not belong here
 

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Laptop-safe automated verification of package API's, hardware boundaries, commands, workflows,
+Laptop-safe automated verification of package APIs, hardware boundaries, commands, workflows,
 data processing, reports, and plotting behavior.
 
 ## Contains
@@ -18,6 +18,14 @@ data processing, reports, and plotting behavior.
 - Plotting and reporting tests: generated summaries, figures, timelines, and report
     content without live station hardware.
 - Schedule tests: parsing, validation, compilation, GUI behavior, and workbook import.
+- `test_entry_points.py`: every module with a `__main__` block answers `--help` both as
+    `python -m` and by file path, with stub `smbus2` and `RPi.GPIO` that fail on any hardware use.
+    The `bin/` wrappers are checked the same way.
+- Runner tests (`test_conformance_test_runner.py`, `test_draw_recovery_runner.py`,
+    `test_draw_sequences.py`, `test_fhr_release_runner.py`, `test_manual_outside_communication.py`):
+    the main loop with fake processes and log files.
+- GUI tests (`test_schedule_gui*.py`, `test_gui_pages.py`, `test_gui_run_worker.py`, `test_run_data.py`):
+    routes, preview mode, run control and page data.
 
 ## Does not belong here
 
@@ -32,7 +40,7 @@ data processing, reports, and plotting behavior.
 - Hardware access must be replaced with fakes, mocks, injected dependencies, or patched modules.
 - Tests of supported consumer behavior should import through the package APIs.
 - Tests may import private modules when directly verifying that implementation.
-- APIimport-safety tests must run in isolated Python processes so existing `sys.modules` entries
+- API import-safety tests must run in isolated Python processes so existing `sys.modules` entries
     cannot hide eager imports, or circular dependencies.
 - Cleanup and safety behavior must be tested when hardware operations or sensor reads fail.
 
@@ -41,19 +49,21 @@ data processing, reports, and plotting behavior.
 Run the complete test suite from the repository root:
 
 ```bash
-python -m unittest discover -v
+python3 -m unittest discover -s tests -v     # same as: make test
 ```
+
+On NixOS, use the `nix-shell` command in [DEVELOPER.md](../DEVELOPER.md#development-workflow).
 
 Run only the package API tests:
 
 ```bash
-python -m unittest tests.test_package_api -v
+python3 -m unittest tests.test_package_api -v
 ```
 
 Run one test module by its dotted module name:
 
 ```bash
-python -m unittest tests.test_example_test_module.py
+python3 -m unittest tests.test_schedule_parser
 ```
 
 ## Safety Notes
@@ -65,5 +75,6 @@ outputs.
 Importing the public ADC, sensors, valve, and runtime packages must not load `smbus2`,
 `RPi.GPIO`, or the MAX1238 hardware driver.
 
-Plotting tests require `matplotlib`. When it is unavailable, those test modules fail during
-import; that dependency failure is separate from the hardware-safe package API tests.
+Plotting tests require `matplotlib`, and power tests require `smbus2` (both in
+`requirements.txt`). When they are missing, about 60 tests fail during import; that dependency
+failure is separate from the hardware-safe package API tests. `pytest.ini` configures pytest for those who prefer it.

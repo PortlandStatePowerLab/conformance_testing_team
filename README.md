@@ -1,370 +1,162 @@
-# Water-Heater Conformance Test Runner
+# Water-Heater Conformance Test Station
 
-This software implements an HTTP GUI to load a test, add a test, validate a test, start a test run, and get real time data from the test run
+This software runs DOE and CTA-2045 conformance tests on the water heaters
+at the four Raspberry Pi test stations (`WH-station1` to `WH-station4`). A
+browser GUI lets you load, write and validate a test schedule, check the
+station hardware, start and stop a test, and watch live and saved data.
 
-## Steps to Open the SSH/HTTP GUI
-After cloning the repository to the Raspberry Pi, open an SSH connection to the Pi from your computer
-* $ ssh -L <port number>:127.0.0.1:5000 pi@<Pi IP address> (Use the port number 5000 + Pi number. In the case of Pi 3, we would use 5003)
-A password may need to be entered to access the Pi. Once you are in the Pi, start a Tmux session
-* $  tmux new -s gui
-* $ cd conformance_testing_team
-* $ make schedule-gui
-(Optional) On the terminal, press Ctrl + b, then d to change from the tmux terminal to the normal terminal.
-To access the tmux session again:
-* tmux attach -t gui
+- [Open the GUI on a station](#open-the-gui-on-a-station)
+- [Preview the GUI on your own computer](#preview-the-gui-on-your-own-computer)
+- [Run a test from the GUI](#run-a-test-from-the-gui)
+- [Live and Data pages](#live-and-data-pages)
+- [Run a test from the command line](#run-a-test-from-the-command-line)
+- [Results](#results)
+- [Station checks and calibration](#station-checks-and-calibration)
+- [Reading CTA command results](#reading-cta-command-results)
+- [Writing schedules](docs/schedules.md) (separate page)
 
-Your gui is now running. Go to a web browser and type in http://127.0.0.1:5003/ for station 3 for example. Just change the port number 5003 to any number you chose above if accessing a different water heater.
-You should now see the conformance test schedule open and ready to use
+## Open the GUI on a station
 
-### Important Notes on the tmux GUI session
-* The tmux session is chosen in order to keep the gui running in the background in the event of an SSH connection error or disconnect.
-* The alternative systemctl is not used because this would keep the GUI service active permanently. Starting the testing GUI intentionally is preferred over a constant running process 
-* The specific SSH local-forwarding connection of ssh -L <port number>:127.0.0.1:5000 pi@<Pi IP address> provides access to the GUI without exposing the GUI’s port directly on the network
-* The schedule-gui python script times out after 168 hours (7 days) of no post or get requests so that the service ends in case someone forgets about the tmux or python script running
+1. From your computer, open an SSH tunnel to the Pi. Use local port
+   5000 + the station number (5003 for station 3):
 
+   ```bash
+   ssh -L 5003:127.0.0.1:5000 pi@<Pi IP address>
+   ```
 
-## Check serial trace coverage
+2. On the Pi, start the GUI inside tmux:
 
-Before relying on `cta_serial_frames.csv`, check the run's `cta_controller.log`
-for "Cannot start serial frame recording", "Serial frame recording failed"
-or "Serial frame recording stopped". Check that the trace covers the expected
-final exchanges. A trace can end early with consecutive sequence numbers.
-The live command status and report communication summary do not currently
-flag these recorder failures. If storage itself failed, logs may also be
-incomplete.
+   ```bash
+   tmux new -s gui
+   cd conformance_testing_team
+   make schedule-gui
+   ```
 
-## Scheduled CTA command status
+3. Open <http://127.0.0.1:5003/> in your browser (use your port number).
 
-The GUI shows dispatch while a command is pending. With controller events
-that include an execution assessment, the GUI distinguishes Link and
-Application rejections, displays available NAK reasons, and flags uncertain
-execution. Acknowledgment alone does not verify physical heater operation.
-Check the matching event ID in `cta_events.csv` for the recorded details.
-The `bad_crc` status identifies a checksum error during the wait. The
-damaged frame may have been unrelated to the scheduled command.
-The `serial_disconnected` status means the controller detected port loss
-while waiting for an acknowledgment or reply. Command execution is unknown.
-Older completion rows retain the previous labels. Test decisions and
-workbook outcomes continue to use the original result codes.
+To leave the GUI running, press Ctrl+b then d. To return to it, run
+`tmux attach -t gui`.
 
-The Python runner reads `cta_events.csv` from the beginning on first use.
-It keeps the header and byte position in memory and resumes after the last
-complete CSV record. A partial line or quoted multiline field waits for
-the next append. No checkpoint file is added to the run directory.
+Why it works this way:
 
-Keep the event log append-only during a run. If the file identity changes,
-the file shrinks below the saved position, or the last 128 bytes before
-that position change, the reader starts over. Replacing a log with a copy
-can replay old events. In-place edits earlier in the file can go undetected.
+- tmux keeps the GUI running if your SSH connection drops.
+- The GUI is not a systemd service on purpose: you start it when you need it
+  instead of leaving it running all the time.
+- The GUI listens only on the Pi's `127.0.0.1:5000`. The SSH tunnel reaches it
+  without exposing the port on the network.
+- The GUI exits after 168 hours (7 days) with no GET or POST request, in case
+  someone forgets it. Polling from the Live and Data pages does not count, so
+  a forgotten browser tab does not keep it alive. For a shorter session, pass
+  decimal hours, for example
+  `python3 -m software.gui.schedule_gui --idle-timeout-hours 0.2` (12 minutes).
 
-## Manually run a start a test schedule
-The human-editable test definition is
-`software/schedules/conformance_test_schedule_main.xlsx`. Running the test runner imports
-it into the canonical `software/schedules/conformance_test_schedule.csv` before
-validation. The importer uses only the Python standard library, so no Excel
-package is required on the Raspberry Pi.
+## Preview the GUI on your own computer
 
-Select the action and enter the user-controlled schedule values in the main
-worksheet. Python derives `event_id`, `event_type`, and expected operational
-states from the action instead of relying on Excel to calculate formulas.
-`phase` is optional descriptive information.
-
-For Basic DR commands, `event_duration_minutes` accepts a whole number from
-1 through 2150, or `max`. The compiler rounds a numeric duration up to the
-next CTA-2045 duration-byte value so the encoded event does not expire early.
-For Advanced Load Up, numeric durations are direct minutes and `max` compiles
-to the unsigned 16-bit maximum of 65535 minutes. The GUI also offers an optional suggested efficiency:
-blank omits the optional payload byte, while values 0 through 10 include it.
-Zero means off, 1 is least efficient, 9 is most efficient, and 10 requests
-vacation mode (which an SGD is not required to support). Existing XLSX and CSV
-schedules without this optional column retain the original 7-byte request.
-In the GUI, **Automatic Outside Communication** is checked by default.
-Automatic mode launches the CTA controller with its four-minute heartbeat.
-Python leaves CTA command times as entered and generates no Outside
-Communication rows or per-command lead-ins.
-Rebuild the CTA controller with support for `--outside-comm` before running
-the orchestrator on the station.
-
-Uncheck the option to schedule each Outside Communication command explicitly.
-For a test that needs a 15-second lead-in, enter both the Outside Communication
-row and the CTA command at the desired times. State and commodity polling
-continue normally. Remove manual Outside Communication rows before switching
-back to automatic mode.
-
-The choice is saved in the CSV's optional `automatic_outside_communication`
-column and copied into each run. Existing schedules default to automatic mode.
-Normal shutdown still sends Run Normal and reports outside communication
-disconnected after the experiment.
-
-The shared schedule list includes `Manual-OutsideComm-LU-Repeat`,
-`Manual-OutsideComm-Shed`, and `Manual-OutsideComm-Restore`. The first two send
-Outside Communication at 0:00, Load Up at 0:15, then Load Up or Shed at 13:00,
-ending at 30:00. Restore sends only Outside Communication at 31:15 and ends at
-41:15. Load Up and Shed durations are requested as 60 minutes.
-
-Water draws have five types: `Volume`, `Cut-in`, and `Temp Drop` (described
-here), and `FHR Temp Drop` and `FHR Final` for DOE first-hour rating tests
-(described under [FHR Temp Drop draws](#fhr-temp-drop-draws)).
-
-Water Draw `Time (min)` is represented by `max_draw_minutes` and appears in
-the browser editor as **Max time (min)**. A `Cut-in` draw uses `TBD` for its
-start and requires only Max time. It waits for the first CTA command's fresh
-cut-out OpState, draws until the
-corresponding cut-in OpState, closes the valve, and waits for the subsequent
-cut-out. Its Max time applies only while the valve is open; after cut-in closes
-the valve, a fixed 12-hour watchdog limits the wait for recovery cut-out. It must
-be the first water draw and followed by a Volume, Temp Drop, or FHR Temp Drop
-draw with a `TBD` start. A Volume or Temp Drop draw is released immediately by
-the recovery cut-out; an FHR Temp Drop draw starts 5 minutes after it.
-The orchestrator consumes the controller's existing 30-second
-`cta_events.csv` OpState records and does not issue additional CTA reads.
-
-After a Temp Drop, the next Volume or Temp Drop must use `TBD`. Subsequent
-Temp Drop draws also use `TBD` after Volume draws. After the valve closes,
-running OpState followed by idle releases the next draw immediately. If idle,
-the system allows 30 minutes for heating to begin; if it never begins, the test
-ends and remaining draws are logged as skipped. Heating already active at valve
-closure counts. Recovery heating has a 12-hour timeout from its first observation.
-
-Use `TBD` Test End after a final Temp Drop, FHR Temp Drop, or TBD Volume to
-continue recording for 30 minutes after valve closure. After an `FHR Final`
-draw, a `TBD` Test End ends the test when that draw ends (see below). If heating is active, or first
-starts during that window, wait for idle and then record another 30 minutes.
-Only that first heating phase extends the timer; later cycles do not reset it.
-A fixed Test End still stops the test at the scheduled time.
-
-OpState controls recovery (running: 1/2/3/7/12/13; idle: 0/4/6/8/11/14).
-Electrical power continues to be recorded in `power.csv` as supporting evidence;
-it does not override OpState, except for FHR Temp Drop draws (below).
-Invalid states, failed reads, and readings older
-than two minutes cannot release a dependent draw or complete observation. If
-fresh states remain unavailable, the wait fails after the observation deadline
-plus 12 hours. Schedule duration previews include recovery allowances and are
-estimates, not the actual start times of TBD draws.
-
-### FHR Temp Drop draws
-
-`FHR Temp Drop` implements the DOE first-hour rating rule for heat pump water
-heaters with supplemental resistive heating: start each successive draw
-immediately after the first of either the compressor or the uppermost
-resistive element cuts out. It uses the same fields as Temp Drop (Temp Drop
-and Max time), but stops as the DOE procedure requires: when the outlet falls
-to the draw's own maximum outlet temperature (T*max,i, taken from 15 seconds
-after the valve opens) minus the Temp Drop value, held for 20 consecutive
-samples. Regular Temp Drop draws stop at the station setpoint minus the
-Temp Drop value. The peak and stop temperature of each FHR draw are recorded in
-its `WATER_DRAW_STOPPED` log line.
-
-The first FHR Temp Drop either has a fixed start time or, to follow the DOE
-start, is a `TBD` draw directly after a Cut-in draw: schedule Run Normal at
-00:00:00, then a `TBD` Cut-in (the preconditioning draw: open on cut-out, close
-on cut-in), then `TBD` FHR Temp Drop draws. The first FHR draw then starts 5
-minutes after the Cut-in's recovery cut-out (OpState idle, i.e. all
-temperature controllers satisfied), as DOE specifies for heaters whose
-internal tank temperatures cannot be measured; it is logged as a
-`draw_release` with trigger `cut_out_plus_5_min`. Later FHR Temp Drop draws
-must use `TBD` and may follow a Volume, Temp Drop, or FHR Temp Drop draw.
-
-OpState cannot tell which heat source is running, so element cut-out is
-detected from `power.csv`: after the previous valve closes, power at or above
-3000 W marks the element on, and power below 1500 W for 5 seconds marks it off.
-If the element never runs, a fresh idle OpState (compressor cut-out) releases
-the draw instead. A compressor cut-out while the element is still on is not
-detected. Power readings older than 150 seconds, or with a non-`ok` status,
-cannot release a draw. The 30-minute heating window, 12-hour recovery limit,
-and test-ending behavior match other TBD draws.
-
-DOE only allows the element cut-out start when the water above the thermostat
-is within 125 ± 5 °F; otherwise the next draw starts when the compressor cuts
-out. The stations cannot measure that temperature before a draw, so:
-
-* By default the condition is assumed. Each release is logged in
-  `orchestrator_events.csv` as `draw_release` with its `trigger`
-  (`element_cut_out` or `compressor_cut_out`) and `temperature_condition`
-  (`assumed_not_measured` for element cut-out, `not_applicable` otherwise).
-  The event timeline and Data page report the peak outlet temperature in the
-  first 60 seconds of each draw released by element cut-out and whether it was
-  in range, as after-the-fact evidence.
-* For a heater known not to meet it, set
-  `"fhr_release_on_element_cut_out": false` in its private equipment record
-  (see `saved_data/equipment/README.md`). Element on/off is then still logged,
-  but FHR draws start only at compressor cut-out (fresh idle OpState). HPWH-C
-  is an example: on 2026-11-27 its element cut out with the top of the tank at
-  about 113-115 °F.
-
-### FHR Final draw and the one-hour end
-
-DOE first-hour rating counts only the draws that fit in one hour from the
-start of the first draw. Add an `FHR Final` draw (start `TBD`, Max time only)
-after the FHR Temp Drop draws and before a `TBD` Test End to end the test that
-way; `software/gui/gui_schedules/FHR-DOE-1hr.csv` is a ready example for
-HPWH-C (Run Normal, Cut-in, one FHR Temp Drop, FHR Final). Heaters that recover
-faster need more FHR Temp Drop rows; any not started within the hour are skipped. FHR Final must follow an
-FHR Temp Drop and be the last draw. Without an FHR Final draw there is no
-one-hour limit: FHR Temp Drop draws continue until the schedule's Test End.
-
-The hour is timed from the launch of the first FHR Temp Drop draw (logged as
-`fhr_one_hour` `clock_started`, a few seconds before its valve opens). At one
-hour:
-
-* If a draw is running, it finishes by its own rule and the test ends
-  (`fhr_one_hour` `draw_in_progress`); FHR Final is skipped.
-* Otherwise any wait for the next cut-out is cancelled, FHR Temp Drop draws not
-  yet started are skipped (`water_draw_skipped`, reason
-  `fhr_one_hour_reached`), and FHR Final starts (`draw_release`, trigger
-  `fhr_one_hour`). As Appendix E specifies, it runs at least 30 seconds and
-  then stops at the first outlet reading at or below the cut-off temperature
-  of the previous draw (T*min,n-1, that draw's peak minus its Temp Drop, from
-  its `WATER_DRAW_STOPPED` line). Its own `WATER_DRAW_STOPPED` line records
-  `exceeded_cutoff_in_min_run`; `false` means no outlet reading exceeded the
-  cut-off within 30 seconds, so DOE gives it zero credit (V* = 0), which the
-  Live and Data pages show. The test ends when the final draw ends.
-
-If heating is not seen within 30 minutes after an FHR draw, no further FHR
-Temp Drop starts, but FHR Final still runs at one hour. If the previous draw's
-cut-off is unknown (for example in a run without water output), FHR Final is
-skipped with reason `previous_cut_off_unknown`. On HPWH-C only one FHR Temp
-Drop fits in the hour, so a run takes about 5 hours (preconditioning recovery,
-the first draw, then the final draw at one hour).
-
-Completed tests also generate `water_draw_temperature.png` when draw data
-contains recorded water flow and outlet temperatures. The image has one panel
-per draw, showing temperature and flow against minutes since valve opening,
-with consistent vertical scales, the recorded stop reason, and the temperature
-threshold from the draw log when available. Closing rows that repeat the last
-sensor reading are excluded. Each close-up runs from valve opening to closure,
-with command shading, a blue water-draw region,
-and an operational-state band using the standard plot colors; power is omitted.
-Regenerate it for an existing run with
-`python3 -m software.plots.water_draw_temperature /path/to/run`.
-
-To launch the controller in manual mode from Make, disable its heartbeat:
+You can open the GUI on a laptop to look at it or edit schedules, without a
+station and without SSH. You need Python 3.9 or newer and the packages in
+`requirements.txt` (`pip install -r requirements.txt`).
 
 ```bash
-make run-water HEARTBEAT=false
+make schedule-gui-preview
+# or: python3 -m software.gui.schedule_gui --preview
 ```
 
-`make run` and `make run-water` without the variable use `HEARTBEAT=true`.
+Then open <http://127.0.0.1:5000/>. A yellow banner marks preview mode.
 
-All Make commands continue to use the XLSX schedule by default. To validate,
-preflight, or run an existing canonical CSV instead, pass the same optional
-`SCHEDULE` variable:
+- Preflight, Start Test and Get WH Info are disabled. Nothing touches hardware.
+- Schedules and run status go to `runtime_logs/gui_preview/`, not to the shared
+  `software/gui/gui_schedules/`. On first start the preview copies the shared
+  schedules there, so your edits do not change them.
+- The preview acts as `WH-station1`. Use `--hostname WH-station2` to act as
+  another station.
+- The equipment panel shows "not configured". Full equipment records live in
+  `saved_data/private/equipment/` on the Pis only.
+- The Data page lists runs only if you have the results repository checked
+  out at `saved_data/conformance_runs/` (see [Results](#results)).
 
-```bash
-make validate SCHEDULE=software/gui/gui_schedules/my_test.csv
-make preflight-water SCHEDULE=software/gui/gui_schedules/my_test.csv
-make run-water SCHEDULE=software/gui/gui_schedules/my_test.csv
-```
+## Run a test from the GUI
 
-For run targets, the selected CSV is passed to both preflight and the test
-runner so the schedule checked is the schedule executed.
+1. Load a schedule from the shared list, or write a new one. The rules for
+   each row are in [Writing schedules](docs/schedules.md).
+2. Validate and save it. Saved schedules go to `software/gui/gui_schedules/`
+   as `<test name>.csv` (see [its README](software/gui/gui_schedules/README.md)).
+   The GUI does not read or change the XLSX workbook.
+3. Run hardware preflight. The GUI picks water preflight when the schedule
+   has an enabled water draw.
+4. Click **Start Test**. A review dialog starts a 10-second countdown that you
+   can cancel. Preflight must have passed within the last five minutes.
 
-Start the local browser schedule editor with:
+The GUI copies the schedule to its own launch folder and starts the test in a
+background worker. Refreshing or closing the browser does not stop the test;
+reopen the GUI to see its status again. Only one GUI test can run per station.
 
-```bash
-make schedule-gui
-```
+To stop a test, click the red **Stop Test** button (shown while the test is
+launching, initializing or running) and confirm. The station then stops any
+active water draw, returns the water heater to normal, and closes its
+monitors and logs. A stopped test skips the final plots, report and automatic
+publishing. Once the status shows `stopped`, **Delete stopped results**
+(confirmed separately) removes that run's saved-result folder. The GUI keeps
+its small status record for audit.
 
-It listens on `127.0.0.1:5000` by default and saves validated canonical CSV
-files under `software/gui/gui_schedules`. From another computer, use an SSH tunnel
-to the test station and open `http://127.0.0.1:5000` locally. The editor does
-not read or modify the XLSX workbook and does not launch hardware tests. After
-validating and saving a schedule, the GUI can run the existing hardware
-preflight checks. It automatically selects water preflight when the saved
-schedule contains an enabled water draw.
+## Live and Data pages
 
-The GUI exits after 168 hours (7 days) without a GET or POST request. Decimal-hour
-overrides are supported for shorter sessions or testing; for example,
-`python3 -m software.gui.schedule_gui --idle-timeout-hours 0.2` uses a 12-minute
-idle timeout.
+Both pages are linked from the top navigation bar. They only read files the
+test writes; they never use the CTA port, I2C bus or valve.
 
-After a saved schedule passes hardware preflight, the GUI offers a Start Test
-review dialog with a cancelable 10-second countdown. The schedule is copied to
-a private immutable launch directory before a detached worker starts the test.
-Refreshing or closing the browser does not stop that worker; reopening the GUI
-restores the current run status. Only one active GUI-launched test is permitted
-per station, and preflight approval expires after five minutes.
-
-While a test is launching, initializing, or running, its status panel includes
-a red **Stop Test** button with a confirmation dialog. A confirmed stop is
-persisted for the detached worker, which interrupts the runner through its
-normal cleanup path: active water is stopped, the CTA device is returned to
-normal, and monitoring processes and logs are closed. Operator-stopped tests
-skip final plot/report generation and automatic Git publishing. Once the GUI
-shows `stopped`, a separately confirmed **Delete stopped results** action can
-remove that run's local saved-result directory; the small GUI status record is
-retained for audit purposes.
-
-### Live and Data pages
-
-The GUI has two read-only pages, linked from the navigation bar at the top
-of every page. Both only read files the runner already writes; they never use
-the CTA port, I2C bus, or valve.
-
-* **Live** (`/live`) appears while a test is running. Every 5 seconds it shows
-  schedule progress (percent, phase, next event, remaining time), current
-  operational state and power (labelled element, compressor, or idle), energy
-  used and EnergyTake, the open water draw, CTA command results and link NAK
-  counts, and warnings when power or OpState data stop arriving. Charts show
-  stepped real power over an operational-state band, outlet/inlet/ambient
-  temperature and flow during draws, and EnergyTake, on one Pacific-time axis
-  with event markers. Drag to zoom; double-click to reset. When the test ends,
-  the page links to that run on the Data page.
-* **Data** (`/data`) lists this station's saved runs
-  (`saved_data/conformance_runs/WH-<n>/`) newest first, with a name filter.
-  Opening a run (linkable as `/data?run=<run name>`) shows the same charts and
-  statistics, its water draws (including FHR release triggers and the outlet
-  temperature check), its PNG plots, and downloads for its CSV files and
+- **Live** (`/live`) appears while a test runs and updates every 5 seconds. It
+  shows schedule progress (percent, phase, next event, remaining time), the
+  current operational state and power (labelled element, compressor or idle),
+  energy used and EnergyTake, the open water draw, CTA command results and
+  link NAK counts, and warnings when power or OpState data stop arriving.
+  Charts show stepped real power over an operational-state band,
+  outlet/inlet/ambient temperature and flow during draws, and EnergyTake, on
+  one Pacific-time axis with event markers. Drag to zoom; double-click to
+  reset. When the test ends, the page links to the run on the Data page.
+- **Data** (`/data`) lists this station's saved runs
+  (`saved_data/conformance_runs/WH-<n>/`), newest first, with a name filter.
+  Open a run (or link to `/data?run=<run name>`) to see the same charts and
+  statistics, its water draws (with FHR release triggers and the outlet
+  temperature check), its PNG plots, and downloads of its CSV files and
   `conformance_test_report.xlsx`.
 
-Water temperature appears only during draws, because the outlet sensor is
-read only while a draw is running. Power rows are written on changes of 40 W
-or more and at least every 60 seconds.
+Water temperature appears only during draws, because the outlet sensor is read
+only while a draw runs. Power rows are written when power changes by 40 W or
+more, and at least every 60 seconds.
 
-Polling from these pages does not reset the GUI's 168-hour idle timeout, so a
-forgotten browser tab does not keep the GUI running. Charts use uPlot 1.6.32,
-vendored in `software/gui/static/` (see its README) so the pages work through
-the SSH tunnel without internet access.
+## Run a test from the command line
 
-Validate the schedule without accessing hardware:
+Run these from the repository folder on the Pi. `make help` lists the
+targets.
 
-```bash
-python3 software/conformance_test_runner.py
-```
+| Command | What it does |
+|---|---|
+| `make validate` | Import and validate the schedule without hardware |
+| `make preflight` | Check CTA, power, I2C, schedule and station prerequisites |
+| `make run` | Run preflight, then the hardware test with valve output **off** |
+| `make preflight-water` | Also require a water draw and set GPIO17 LOW before releasing it |
+| `make run-water` | Run water preflight, then the test with scheduled valve output **on** |
+| `make run-water-configured SENSOR_CONFIGURATION=<file>` | `run-water` with a sensor-configuration file (`run-water-calibrated SENSOR_CALIBRATION=<file>` is an older alias) |
+| `make report RUN_DIRECTORY=<run folder>` | Rebuild `conformance_test_report.xlsx` for a run |
+| `make verify_plot FOLDER=<run folder>` | Make the state verification plot |
+| `make all_plots FOLDER=<run folder>` | Make the verification, phase summary and water/power plots and the event timeline |
+| `make schedule-gui` / `make schedule-gui-preview` | Start the GUI (see above) |
+| `make test` | Run the automated tests (no hardware) |
+| `make build_cta`, `run_cta`, `test_cta`, `schedule_cta`, `clean_cta` | Build or run the standalone CTA-2045 controller in `~/cta_2045_controller/dcs` |
 
-On the Raspberry Pi, check station prerequisites before launching processes:
+Options you can add to the make commands:
 
-```bash
-make preflight
-```
+- `SCHEDULE=<csv>` uses a saved CSV instead of the default workbook, for
+  example `make run-water SCHEDULE=software/gui/gui_schedules/my_test.csv`.
+  Run targets pass it to both preflight and the test, so the schedule you
+  check is the schedule you run.
+- `HEARTBEAT=false` runs the CTA controller in manual outside-communication
+  mode (`make run-water HEARTBEAT=false`). The default is `HEARTBEAT=true`.
+  `make check-heartbeat` checks the value.
 
-Before enabling scheduled valve output, run the water preflight. It verifies
-that the schedule contains a water draw and initializes GPIO17 LOW before
-releasing the pin:
-
-```bash
-make preflight-water
-```
-
-WH-station1 owns the shared cold-water sensor. Its socket-activated service
-supports simultaneous tests on all four stations without allowing multiple
-processes to own the Pi 1 MAX1238. See
-`software/cold_water/README.md` for Pi 1 systemd and restricted-SSH setup.
-
-The repository Makefile provides shorter equivalents:
-
-```bash
-make help
-make test
-make validate
-make run
-make run-water
-```
-
-Use `make run` for hardware tests without water draws. `make run-water`
-explicitly enables scheduled valve output.
-
-To import the workbook without invoking the runner:
+By default the commands use the workbook
+`software/schedules/conformance_test_schedule_main.xlsx`. Each run imports it
+into `software/schedules/conformance_test_schedule.csv` and validates it. The
+importer needs no Excel package on the Pi. To import without running a test:
 
 ```bash
 python3 software/scheduling/xlsx_schedule_importer.py \
@@ -372,68 +164,123 @@ python3 software/scheduling/xlsx_schedule_importer.py \
   software/schedules/conformance_test_schedule.csv
 ```
 
-On the Raspberry Pi, run an integration test while leaving valve output disabled:
+The make targets call the test runner. You can also call it directly:
 
 ```bash
-python3 software/conformance_test_runner.py --run-hardware
+python3 software/conformance_test_runner.py                  # validate only
+python3 software/conformance_test_runner.py --run-hardware   # valve output off
+python3 software/conformance_test_runner.py --run-hardware --enable-water-output
 ```
 
-After station safety checks are complete, explicitly enable scheduled valve output:
+Add `--no-publish-results` to keep a run local. Use `--help` for all options.
 
-```bash
-python3 software/conformance_test_runner.py \
-  --run-hardware \
-  --enable-water-output
-```
+While a test runs, the terminal shows one progress line: percent complete,
+elapsed and remaining time, current phase, next event and the final outcome.
+If output is redirected to a file, it is written once per minute instead of
+once per second.
 
-Each hardware run detects `WH-station1` through `WH-station4` from the Pi
-hostname and creates a unique directory under
-`saved_data/conformance_runs/WH-n/`, where `n` is the station number. It
-contains the archived master and generated
-CTA schedules, controller event and commodity CSVs, power data, water-draw CSVs,
-orchestrator events, process logs, and a human-readable
-`conformance_test_report.xlsx` workbook. The workbook is generated when the run
-closes and contains Event Timeline, Device Information, Master Schedule, and
-Commodity Summary sheets. The detailed source CSV files remain unchanged.
-The timeline retains the existing approximately 30-second operational-state
-readings; commodity records remain on their one-minute cadence.
+The test stops if a required process exits or a water draw fails. On any
+stop it closes the active water draw, returns the water heater to normal
+operation, and stops the power monitor last.
 
-The `saved_data/conformance_runs/` directory is its own Git repository. After
-final reports and plots are generated, a hardware run commits only its
-`WH-n/<run-directory>` inside that repository and publishes it to that
-repository's `origin/main`. The publisher verifies the nested repository root,
-pulls with rebase before each push, and retries concurrent station pushes up to
-five times. Git authentication is noninteractive; if a pull, rebase,
-authentication, or push fails, the test result remains saved and committed
-locally for a later synchronization. Pass `--no-publish-results` to keep a run
-local intentionally.
+WH-station1 owns the shared cold-water sensor used by all four stations. Its
+setup is in [software/cold_water/README.md](software/cold_water/README.md).
 
-Regenerate the workbook for an existing run with:
+## Results
 
-```bash
-make report RUN_DIRECTORY=saved_data/conformance_runs/WH-1/SCHEDULE_NAME_YYYY_MM_DD_HHMMSS_PDT
-```
-If the hostname does not identify a configured station, the run falls back to
+Each hardware run finds its station number from the Pi hostname and creates a
+new folder `saved_data/conformance_runs/WH-<n>/<schedule>_<date>_<time>_PDT`.
+If the hostname is not a known station, the folder goes directly in
 `saved_data/conformance_runs/`.
-Automatic run-directory names and all human-readable recorded timestamps use
-Pacific civil time. ISO-8601 fields include `-07:00` during PDT or `-08:00`
-during PST; directory and automatic file names include the `PDT` or `PST`
-designation.
 
-During a hardware run, the terminal shows a live one-line progress display with
-percentage complete, elapsed and remaining time, current phase, next scheduled
-event, and final outcome. When standard output is redirected, progress is
-written once per minute instead of once per second.
+A run folder holds:
 
-Calculated power-monitor values are written with three digits after the decimal
-point. Raw register values are reserved for the diagnostic power-monitor tools
-and are not included in conformance-run `power.csv` files. This keeps shared
-results concise and within spreadsheet precision limits.
-The `timestamp_pacific` field uses the `America/Los_Angeles` timezone and
-includes `-07:00` during PDT or `-08:00` during PST; it does not use a trailing
-UTC `Z`.
+- the archived master schedule and the generated CTA schedules
+- CTA event, commodity and device-information CSVs and the controller log
+- `power.csv` and one CSV and log per water draw
+- `orchestrator_events.csv` (the runner's own event log) and process logs
+- `conformance_test_report.xlsx` with Event Timeline, Device Information,
+  Master Schedule and Commodity Summary sheets
+- PNG plots, including `water_draw_temperature.png` when the run recorded
+  water flow and outlet temperature
 
-The runner monitors child processes and stops the test if a required process
-exits unexpectedly or a water draw fails. During shutdown it closes any active
-water draw, sends `z` to return the water heater to normal operation, and stops
-the power monitor last.
+The report and plots are made when the run ends. The source CSV files are not
+changed. The timeline keeps the roughly 30-second operational-state readings;
+commodity records stay at one minute.
+
+`water_draw_temperature.png` has one panel per draw: outlet temperature and
+flow against minutes since the valve opened, with matching vertical scales,
+the recorded stop reason, the temperature threshold (when logged), command
+shading, a blue water-draw region and an operational-state band. Power is
+left out. To rebuild it:
+
+```bash
+python3 -m software.plots.water_draw_temperature <run folder>
+```
+
+Do not edit or replace files in a run folder while the test is running. For
+example, replacing `cta_events.csv` with a copy can make the test replay old
+events.
+
+**Publishing.** `saved_data/conformance_runs/` is its own Git repository.
+After the report and plots are made, the run commits only its own folder and
+pushes it to that repository's `origin/main`. If the pull, authentication or
+push fails, the run stays saved and committed on the Pi so it can be synced
+later. `--no-publish-results` skips this.
+
+**Times.** Run folder names and every human-readable timestamp use Pacific
+time. ISO-8601 times end in `-07:00` (PDT) or `-08:00` (PST), never `Z`;
+folder and file names include `PDT` or `PST`. `power.csv` values have three
+decimal places and no raw register values (those are only in the power
+diagnostic tools).
+
+## Station checks and calibration
+
+Run these on the Pi from the repository folder. Some open I2C devices or move
+the valve; read `--help` first.
+
+| Command | What it does |
+|---|---|
+| `bin/sensor-check [--watch]` | Read the water sensors once, or continuously |
+| `bin/valve-check` | Pulse the valve open for 0.25 s; `--state off` only closes it |
+| `bin/wh-draw --target-gal <gal>` | One manual commissioning water draw |
+| `bin/adc-raw [--watch]` | Read raw MAX1238 ADC channels |
+| `bin/adc-acquisition-compare` | Compare grouped and single ADC reads |
+| `python3 -m software.calibration_tools.power_calibration` | Calibrate the power sensor's voltage and current |
+| `python3 -m software.calibration_tools.flow_rate_calibration` | Calibrate the flow sensor at zero and normal flow |
+| `python3 -m software.calibration_tools.hot_water_temp_calibration` | Calibrate the hot-water temperature sensor |
+| `python3 -m software.calibration_tools.cold_water_temp_calibration` | Calibrate the shared cold-water sensor (WH-station1 only) |
+| `python3 -m software.station.equipment_metadata` | Refresh the public equipment records |
+
+Calibration results go to `saved_data/calibration/WH-station<n>.json`. Before
+power recalibration, the tool checks that the saved calibration belongs to the
+current heater. See [saved_data/equipment/README.md](saved_data/equipment/README.md)
+for equipment and calibration records, including how to set up a new Pi.
+
+## Reading CTA command results
+
+**Command status in the GUI.** The GUI shows "dispatching" while a command is
+pending. When the controller reports an execution assessment, the GUI tells
+Link rejections from Application rejections, shows the NAK reason when there
+is one, and flags uncertain execution. An acknowledgment alone does not prove
+the heater did anything; check the matching event ID in `cta_events.csv`.
+
+- `bad_crc`: a checksum error happened during the wait. The damaged frame may
+  not belong to the scheduled command.
+- `serial_disconnected`: the controller lost the serial port while waiting for
+  an acknowledgment or reply. Whether the command ran is unknown.
+
+Older completion rows keep the earlier labels. Test decisions and workbook
+outcomes still use the original result codes.
+
+**Serial trace coverage.** Before you rely on `cta_serial_frames.csv`, search
+the run's `cta_controller.log` for "Cannot start serial frame recording",
+"Serial frame recording failed" or "Serial frame recording stopped", and check
+that the trace covers the final exchanges you expect. A trace can end early
+and still have consecutive sequence numbers. The live command status and the
+report do not flag these recorder failures. If storage itself failed, logs may
+also be incomplete.
+
+---
+
+Developers and coding agents: see [DEVELOPER.md](DEVELOPER.md).
