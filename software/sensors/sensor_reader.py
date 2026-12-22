@@ -92,6 +92,10 @@ class SensorSnapshot:
 
 # region Scanned-Channel Lookup
 
+def _celsius_to_fahrenheit(temp_c: float) -> float:
+    return (temp_c * 9.0 / 5.0) + 32.0
+
+
 # Returns one validated sensor ``channel`` value from the completed ADC scan ``channel_counts``.
 def get_scanned_channel_raw(
     channel_counts: dict[int, int],
@@ -237,13 +241,7 @@ class SensorReader:
         Calibration:
             Uses the effective temperature span and electrical configuration.
         """
-        hot_voltage_v = self.get_adc_voltage(CH_HOT)
-        nominal_temp_c = voltage_to_linear_loop_value(
-            hot_voltage_v,
-            self._temperature_span,
-            self._conversion_config,
-        )
-        return nominal_temp_c + self._hot_water_offset_c
+        return self._water_temp_c(self.get_adc_raw(CH_HOT), self._hot_water_offset_c)
 
     # Reads cold-water voltage ``cold_voltage_v`` and converts it with ``_temperature_span``.
     def get_cold_temp_c(self) -> float:
@@ -255,13 +253,7 @@ class SensorReader:
         Calibration:
             Uses the effective temperature span and electrical configuration.
         """
-        cold_voltage_v = self.get_adc_voltage(CH_COLD)
-        nominal_temp_c = voltage_to_linear_loop_value(
-            cold_voltage_v,
-            self._temperature_span,
-            self._conversion_config,
-        )
-        return nominal_temp_c + self._cold_water_offset_c
+        return self._water_temp_c(self.get_adc_raw(CH_COLD), self._cold_water_offset_c)
 
     # Reads flow voltage ``flow_voltage_v`` and converts it with ``_flow_span``.
     def get_flow_gpm(self) -> float:
@@ -273,7 +265,20 @@ class SensorReader:
         Calibration:
             Uses the effective flow span and electrical configuration.
         """
-        flow_raw_counts = self.get_adc_raw(CH_FLOW)
+        return self._flow_gpm(self.get_adc_raw(CH_FLOW))
+
+    def _water_temp_c(self, raw_counts: int, offset_c: float) -> float:
+        """Convert a 4-20 mA temperature reading and apply the station offset."""
+        voltage_v = adc_counts_to_voltage(raw_counts, self._conversion_config)
+        nominal_temp_c = voltage_to_linear_loop_value(
+            voltage_v,
+            self._temperature_span,
+            self._conversion_config,
+        )
+        return nominal_temp_c + offset_c
+
+    def _flow_gpm(self, flow_raw_counts: int) -> float:
+        """Use the raw-count flow calibration when present, else the nominal span."""
         if self._flow_calibration is not None:
             scale_gpm_per_count, offset_gpm = self._flow_calibration
             return max(
@@ -323,60 +328,24 @@ class SensorReader:
         flow_raw_counts = get_scanned_channel_raw(channel_counts, CH_FLOW)
         ambient_raw_counts = get_scanned_channel_raw(channel_counts, CH_AMBIENT)
 
-        hot_voltage_v = adc_counts_to_voltage(
-            hot_raw_counts,
-            self._conversion_config,
-        )
-        cold_voltage_v = adc_counts_to_voltage(
-            cold_raw_counts,
-            self._conversion_config,
-        )
-        flow_voltage_v = adc_counts_to_voltage(
-            flow_raw_counts,
-            self._conversion_config,
-        )
+        hot_temp_c = self._water_temp_c(hot_raw_counts, self._hot_water_offset_c)
+        cold_temp_c = self._water_temp_c(cold_raw_counts, self._cold_water_offset_c)
         ambient_voltage_v = adc_counts_to_voltage(
             ambient_raw_counts,
             self._conversion_config,
         )
-
-        nominal_hot_temp_c = voltage_to_linear_loop_value(
-            hot_voltage_v,
-            self._temperature_span,
-            self._conversion_config,
-        )
-        hot_temp_c = nominal_hot_temp_c + self._hot_water_offset_c
-        nominal_cold_temp_c = voltage_to_linear_loop_value(
-            cold_voltage_v,
-            self._temperature_span,
-            self._conversion_config,
-        )
-        cold_temp_c = nominal_cold_temp_c + self._cold_water_offset_c
-
         return SensorSnapshot(
             hot_raw_counts=hot_raw_counts,
             cold_raw_counts=cold_raw_counts,
             flow_raw_counts=flow_raw_counts,
             ambient_raw_counts=ambient_raw_counts,
             hot_temp_c=hot_temp_c,
-            hot_temp_f=(hot_temp_c * 9.0 / 5.0) + 32.0,
+            hot_temp_f=_celsius_to_fahrenheit(hot_temp_c),
             cold_temp_c=cold_temp_c,
-            cold_temp_f=(cold_temp_c * 9.0 / 5.0) + 32.0,
+            cold_temp_f=_celsius_to_fahrenheit(cold_temp_c),
             ambient_temp_c=lm35_voltage_to_temp_c(ambient_voltage_v),
             ambient_temp_f=lm35_voltage_to_temp_f(ambient_voltage_v),
-            flow_gpm=(
-                max(
-                    0.0,
-                    flow_raw_counts * self._flow_calibration[0]
-                    + self._flow_calibration[1],
-                )
-                if self._flow_calibration is not None
-                else voltage_to_linear_loop_value(
-                    flow_voltage_v,
-                    self._flow_span,
-                    self._conversion_config,
-                )
-            ),
+            flow_gpm=self._flow_gpm(flow_raw_counts),
         )
 
     # endregion Grouped Sensor Snapshots
