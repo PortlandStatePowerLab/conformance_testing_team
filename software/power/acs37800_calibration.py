@@ -10,13 +10,13 @@ from __future__ import annotations
 import json
 import os
 import socket
-import tempfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
 from software.calibration_tools.calibration_backup import replace_station_backup
+from software.calibration_tools.calibration_session import write_json_atomically
 from software.power.acs37800_driver import read_raw_measurement_values
 
 
@@ -154,29 +154,6 @@ def _merge_power_section(
     return document
 
 
-def _write_json_atomically(path: Path, document: dict[str, Any]) -> None:
-    """Write ``document`` to a temporary file, verify it parses, then replace ``path``."""
-    temporary_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            temporary_path = Path(handle.name)
-            json.dump(document, handle, indent=2)
-            handle.write("\n")
-            handle.flush()
-        json.loads(temporary_path.read_text(encoding="utf-8"))
-        os.replace(temporary_path, path)
-    finally:
-        if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
-
-
 def set_calibration(calibration, calibration_dir, output_folder, hostname=None) -> None:
     """Persist calibration settings to disk for the current Pi.
 
@@ -205,7 +182,7 @@ def set_calibration(calibration, calibration_dir, output_folder, hostname=None) 
         )
         replace_station_backup(calibration_file, backup)
 
-    _write_json_atomically(calibration_file, document)
+    write_json_atomically(calibration_file, document)
 
 
 @dataclass(frozen=True)
