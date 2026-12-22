@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -276,6 +277,21 @@ class ConsoleReferenceReaderTests(unittest.TestCase):
                 self.assertIsInstance(error, EOFError)
                 self.assertEqual(str(error), f"standard input closed during {label} calibration")
 
+    def test_no_input_before_deadline_times_out_after_prompt(self):
+        for module, prompt, label in self.READERS:
+            with self.subTest(module=module.__name__):
+                read_fd, write_fd = os.pipe()
+                self.addCleanup(os.close, write_fd)
+                stdin = os.fdopen(read_fd, "r")
+                self.addCleanup(stdin.close)
+                stdout = io.StringIO()
+                with patch.object(sys, "stdin", stdin), patch.object(
+                    module.time, "monotonic", return_value=0.0
+                ), redirect_stdout(stdout), self.assertRaises(module.CalibrationTimedOut) as raised:
+                    module.console_reference_reader(2, 0.01)
+                self.assertEqual(str(raised.exception), f"{label} calibration exceeded 240 seconds")
+                self.assertEqual(stdout.getvalue(), prompt + "\n")
+
     def test_expired_deadline_raises_before_prompt(self):
         for module, _, label in self.READERS:
             with self.subTest(module=module.__name__):
@@ -283,6 +299,48 @@ class ConsoleReferenceReaderTests(unittest.TestCase):
                 self.assertIsInstance(error, module.CalibrationTimedOut)
                 self.assertEqual(str(error), f"{label} calibration exceeded 240 seconds")
                 self.assertEqual(output, "")
+
+
+class SaveSectionTests(unittest.TestCase):
+    """Pin the exact bytes and backup names each tool's save function writes."""
+
+    SAVERS = (
+        (flow.save_flow_calibration, "flow_rate"),
+        (hot.save_hot_water_calibration, "hot_water_temp"),
+        (cold.save_cold_water_calibration, "cold_water_temp"),
+    )
+    SAVED_AT = datetime(2026, 7, 4, 9, 30, 15, tzinfo=timezone(timedelta(hours=-7)))
+
+    def test_new_file_and_update_with_backup(self):
+        for save, section_name in self.SAVERS:
+            with self.subTest(section=section_name), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "nested" / "WH-station2.json"
+                self.assertIsNone(save(path, {"a": 1.5}, saved_at=self.SAVED_AT))
+                self.assertEqual(
+                    path.read_text(encoding="utf-8"),
+                    '{\n  "%s": {\n    "a": 1.5\n  }\n}\n' % section_name,
+                )
+                original = '{"power": {"vrms_scale": 0.1}, "%s": {"old": true}}' % section_name
+                path.write_text(original, encoding="utf-8")
+                backup = save(path, {"b": [1, 2]}, saved_at=self.SAVED_AT)
+                self.assertEqual(backup, path.with_name("WH-station2_2026_07_04_093015_-0700.json.save"))
+                self.assertEqual(backup.read_text(encoding="utf-8"), original)
+                self.assertEqual(
+                    json.loads(path.read_text(encoding="utf-8")),
+                    {"power": {"vrms_scale": 0.1}, section_name: {"b": [1, 2]}},
+                )
+                self.assertEqual(sorted(p.name for p in path.parent.iterdir()),
+                                 ["WH-station2.json", backup.name])
+
+    def test_non_object_file_is_rejected_unchanged(self):
+        for save, section_name in self.SAVERS:
+            with self.subTest(section=section_name), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "WH-station2.json"
+                path.write_text("[1]", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "must contain an object"):
+                    save(path, {}, saved_at=self.SAVED_AT)
+                self.assertEqual(path.read_text(encoding="utf-8"), "[1]")
+                self.assertEqual(list(Path(directory).iterdir()), [path])
 
 
 if __name__ == "__main__":
