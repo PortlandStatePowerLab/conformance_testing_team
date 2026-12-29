@@ -107,7 +107,7 @@ def load_station_equipment(
     if not isinstance(value, dict):
         raise ValueError("equipment information must be a JSON object")
     missing = sorted(set(EQUIPMENT_FIELDS).difference(value))
-    extra = sorted(set(value).difference(set(EQUIPMENT_FIELDS) | {"temperature_setpoint_f"}))
+    extra = sorted(set(value).difference(set(EQUIPMENT_FIELDS) | {"temperature_setpoint_f", "setpoint_conversion"}))
     if missing or extra:
         raise ValueError(
             f"equipment fields invalid; missing={missing}, unexpected={extra}"

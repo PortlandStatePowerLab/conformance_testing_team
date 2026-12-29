@@ -118,7 +118,8 @@ class ScheduleGuiTests(unittest.TestCase):
 
     def test_station_equipment_is_selected_and_validated_by_hostname(self):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "WH-station1.json"
+            path = Path(directory) / "private" / "equipment" / "WH-station1.json"
+            path.parent.mkdir(parents=True)
             equipment = {
                 "equipment_id": "wh_test1",
                 "display_name": "HPWH-1",
@@ -130,15 +131,23 @@ class ScheduleGuiTests(unittest.TestCase):
                 "station_id": "WH-station1",
                 "date_added": "2026-08-20",
                 "temperature_setpoint_f": 125.0,
+                "setpoint_conversion": {"supported": False},
             }
             path.write_text(json.dumps(equipment), encoding="utf-8")
             self.assertEqual(
-                load_station_equipment("WH-station1", Path(directory)), equipment
+                load_station_equipment("WH-station1", path.parent), equipment
             )
+            public = Path(directory) / "equipment" / path.name
+            self.assertEqual(json.loads(public.read_text())["setpoint_conversion"], {"supported": False})
+            equipment["setpoint_conversion"] = {"supported": "false"}
+            path.write_text(json.dumps(equipment), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "setpoint_conversion.supported"):
+                load_station_equipment("WH-station1", path.parent)
+            self.assertEqual(json.loads(public.read_text())["setpoint_conversion"], {"supported": False})
             equipment["station_id"] = "WH-station2"
             path.write_text(json.dumps(equipment), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "does not match"):
-                load_station_equipment("WH-station1", Path(directory))
+                load_station_equipment("WH-station1", path.parent)
 
     def test_default_idle_timeout_is_168_hours(self):
         self.assertEqual(DEFAULT_IDLE_TIMEOUT_HOURS, 168.0)

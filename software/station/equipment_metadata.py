@@ -77,6 +77,23 @@ def equipment_title_line(run_directory: Path | str) -> str | None:
     return f"HPWH-{number}" if number is not None else None
 
 
+def _public_setpoint_conversion(value: Any) -> dict[str, Any]:
+    """Validate conversion settings before publishing only the plotting fields."""
+    if not isinstance(value, dict) or not isinstance(value.get("supported"), bool):
+        raise ValueError("setpoint_conversion.supported must be true or false")
+    if not value["supported"]:
+        return {"supported": False}
+    if value.get("unit") not in ("C", "F"):
+        raise ValueError("setpoint_conversion.unit must be C or F")
+    for field in ("divisor", "offset"):
+        number = value.get(field)
+        if isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number):
+            raise ValueError(f"setpoint_conversion.{field} must be a finite number")
+    if value["divisor"] <= 0:
+        raise ValueError("setpoint_conversion.divisor must be positive")
+    return {field: value[field] for field in ("supported", "unit", "divisor", "offset")}
+
+
 def public_equipment_record(equipment: dict[str, Any]) -> dict[str, Any]:
     """Select the anonymous fields from the private source of truth."""
     missing = set(PUBLIC_EQUIPMENT_FIELDS).difference(equipment)
@@ -91,7 +108,10 @@ def public_equipment_record(equipment: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"Equipment {field} must be a finite number")
     if equipment["capacity_gallons"] <= 0:
         raise ValueError("Equipment capacity_gallons must be positive")
-    return {field: equipment[field] for field in PUBLIC_EQUIPMENT_FIELDS}
+    snapshot = {field: equipment[field] for field in PUBLIC_EQUIPMENT_FIELDS}
+    if "setpoint_conversion" in equipment:
+        snapshot["setpoint_conversion"] = _public_setpoint_conversion(equipment["setpoint_conversion"])
+    return snapshot
 
 
 def generate_public_equipment(

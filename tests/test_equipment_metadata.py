@@ -85,9 +85,12 @@ class EquipmentMetadataTests(unittest.TestCase):
                                            "capacity_gallons", "temperature_setpoint_f"})
             self.assertEqual(json.loads((public / source.name).read_text()), result)
             private["temperature_setpoint_f"] = 130
+            conversion = {"supported": True, "unit": "F", "divisor": 1, "offset": -18}
+            private["setpoint_conversion"] = dict(conversion, private_note="omit")
             source.write_text(json.dumps(private), encoding="utf-8")
             result = generate_public_equipment(source, public)
             self.assertEqual(result["temperature_setpoint_f"], 130)
+            self.assertEqual(result["setpoint_conversion"], conversion)
             self.assertEqual(result["equipment_id"], "wh_stable2")
             self.assertEqual(list(public.glob("*.tmp")), [])
 
@@ -100,6 +103,12 @@ class EquipmentMetadataTests(unittest.TestCase):
         for value in (True, float("nan"), "125"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 public_equipment_record(dict(record, temperature_setpoint_f=value))
+        valid = {"supported": True, "unit": "C", "divisor": 100, "offset": 0}
+        for value in (None, {}, {"supported": 1}, {"supported": True},
+                      dict(valid, unit="K"), dict(valid, divisor=0), dict(valid, divisor=-1),
+                      dict(valid, divisor=True), dict(valid, offset=float("inf")), dict(valid, offset="0")):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "setpoint_conversion"):
+                public_equipment_record(dict(record, setpoint_conversion=value))
 
     def test_operational_defaults_use_private_records_and_plots_use_public(self):
         from software import conformance_test_runner as runner
