@@ -107,5 +107,12 @@
     "reference_device": "McMaster-Carr SBN234",
     "last_cal_time": "2026-09-03T11:35:39-07:00"
   },
+  "temperature_setpoint_f": 125.0,
+  "setpoint_conversion": {
+    "supported": true,
+    "unit": "F",
+    "divisor": 1,
+    "offset": -18
+  },
   "equipment_id": "wh_8f69e6c56f404c1c8d1eeabc550f9305"
 }
