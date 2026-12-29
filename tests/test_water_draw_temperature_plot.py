@@ -46,6 +46,61 @@ class WaterDrawTemperaturePlotTests(unittest.TestCase):
             self.assertEqual(output.name, "water_draw_temperature.png")
             self.assertGreater(output.stat().st_size, 1000)
 
+    def test_dynamic_panel_uses_readback_times_and_individual_limits(self):
+        from software.plots.water_draw_temperature_dynamic import build_figure as dynamic
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for number in (1, 2):
+                self.write_draw(root, number)
+                (root / f"water_draw_{number}.log").unlink()
+            (root / "equipment.json").write_text(json.dumps({
+                "temperature_setpoint_f": 125,
+                "setpoint_conversion": dict(supported=True, unit="C", divisor=100, offset=0),
+            }))
+            with (root / "cta_events.csv").open("w", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["timestamp_pacific", "event", "command", "result",
+                                 "setpoint_unit", "setpoint1_raw"])
+                for time, raw in [("00:59:50", 6600), ("01:59:00", 5160),
+                                  ("02:00:10", 4200), ("02:00:30", 1600), ("02:02:00", 6600)]:
+                    writer.writerow(["2026-11-16T" + time + "-08:00", "query_completed",
+                                     "get_setpoints", "success", "C", raw])
+            figure = dynamic(root)
+            self.addCleanup(figure.clear)
+            figure.canvas.draw()
+            first, second = figure.axes[1], figure.axes[5]
+            self.assertEqual(first.get_ylim(), (100, 170))
+            self.assertEqual(second.get_ylim(), (50, 140))
+            line = next(line for line in second.lines if line.get_label() == "CTA Temp Setpoint")
+            self.assertEqual(list(line.get_xdata()), [0, 10/60, 30/60, 61/60])
+            self.assertEqual([round(y, 2) for y in line.get_ydata()], [124.88, 107.6, 60.8, 60.8])
+            self.assertEqual(line.get_drawstyle(), "steps-post")
+            self.assertIn("Normal Temp Setpoint (125 °F)", [t.get_text() for t in second.legend_.texts])
+
+    def test_runner_dynamic_default_and_unsupported_setpoint(self):
+        from software.conformance_test_runner import _generate_water_draw_temperature_plot
+        from software.plots.water_draw_temperature_dynamic import build_figure as dynamic
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertIsNone(_generate_water_draw_temperature_plot(root))
+            self.write_draw(root, 1)
+            (root / "equipment.json").write_text(json.dumps({
+                "temperature_setpoint_f": 125.6, "setpoint_conversion": {"supported": False}}))
+            figure = dynamic(root)
+            self.addCleanup(figure.clear)
+            axis = figure.axes[1]
+            labels = [t.get_text() for t in axis.legend_.texts]
+            self.assertIn("CTA Temp Setpoint (N/A)", labels)
+            self.assertIn("Normal Temp Setpoint (125.6 °F)", labels)
+            self.assertIn("Stop threshold: 105 °F", labels)
+            self.assertFalse(any(line.get_label() == "CTA Temp Setpoint" for line in axis.lines))
+            output = _generate_water_draw_temperature_plot(root)
+            self.assertEqual(output.name, "water_draw_temperature_dynamic.png")
+            self.assertGreater(output.stat().st_size, 1000)
+            self.assertFalse((root / "water_draw_temperature.png").exists())
+
     def test_zero_flow_is_skipped_and_no_threshold_is_invented(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

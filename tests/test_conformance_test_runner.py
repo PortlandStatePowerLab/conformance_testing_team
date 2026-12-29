@@ -608,7 +608,7 @@ class ConformanceTestRunnerTests(unittest.TestCase):
             ) as temperature_plot,
             patch(
                 "software.conformance_test_runner._generate_water_draw_temperature_plot",
-                return_value=run_directory / "water_draw_temperature.png",
+                return_value=run_directory / "water_draw_temperature_dynamic.png",
             ) as draw_temperature_plot,
             patch(
                 "software.conformance_test_runner._generate_state_verification_plot",

@@ -106,7 +106,8 @@ def load_draws(directory: Path, *, cold: bool = False) -> list[Draw]:
     return sorted(draws, key=lambda draw: draw.start)
 
 
-def build_figure(directory: Path, *, side_by_side: bool = False, cold: bool = False) -> Figure:
+def build_figure(directory: Path, *, side_by_side: bool = False, cold: bool = False,
+                 configure_panel=None) -> Figure:
     from software.plots.generate_temperature_power_water_plot import TEMPERATURE_COLOR
     from software.plots.run_plot import _command_phases
     from software.plots.run_plot_water import WATER_COLOR, STATUS_COLORS
@@ -206,7 +207,10 @@ def build_figure(directory: Path, *, side_by_side: bool = False, cold: bool = Fa
         axis.set_xlim(left, right)
         axis.tick_params(axis="x", bottom=False, labelbottom=False)
         axis.grid(color="#b0b0b0", alpha=.45)
-        axis.legend(handles=handles, loc="upper center", ncol=len(handles), fontsize=10)
+        if configure_panel is None:
+            axis.legend(handles=handles, loc="upper center", ncol=len(handles), fontsize=10)
+        else:
+            configure_panel(axis, draw, handles, phases)
         reports = verification.reports if verification is not None else ()
         segments = []
         for pos, report in enumerate(reports):

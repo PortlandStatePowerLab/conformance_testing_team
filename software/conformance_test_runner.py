@@ -352,7 +352,8 @@ def _generate_phase_summary(run_directory: Path) -> Path | None:
 
 
 def _generate_water_draw_temperature_plot(run_directory: Path) -> Path | None:
-    from software.plots.water_draw_temperature import generate, load_draws
+    from software.plots.water_draw_temperature import load_draws
+    from software.plots.water_draw_temperature_dynamic import generate
 
     if not load_draws(run_directory):
         return None

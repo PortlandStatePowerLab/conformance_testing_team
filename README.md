@@ -147,16 +147,39 @@ fresh states remain unavailable, the wait fails after the observation deadline
 plus 12 hours. Schedule duration previews include recovery allowances and are
 estimates, not the actual start times of TBD draws.
 
-Completed tests also generate `water_draw_temperature.png` when draw data
-contains recorded water flow and outlet temperatures. The image has one panel
-per draw, showing temperature and flow against minutes since valve opening,
-with consistent vertical scales, the recorded stop reason, and the temperature
-threshold from the draw log when available. Closing rows that repeat the last
-sensor reading are excluded. Each close-up runs from valve opening to closure,
-with command shading, a blue water-draw region,
-and an operational-state band using the standard plot colors; power is omitted.
-Regenerate it for an existing run with
-`python3 -m software.plots.water_draw_temperature /path/to/run`.
+Completed tests generate `water_draw_temperature_dynamic.png` for draws with
+positive flow and recorded outlet temperatures. Each panel runs from valve
+opening to closure, excluding repeated closing samples. Panels share a flow
+scale. Each temperature axis fits the measured outlet temperatures, reported
+CTA setpoints and any draw stop threshold. Command shading and the operational
+state band use their own recorded timestamps.
+
+**Normal Temp Setpoint** shows the configured baseline from the run's
+`equipment.json`. **CTA Temp Setpoint** uses successful `get_setpoints` query
+completions in `cta_events.csv`. Dots mark readings during the draw, including
+both the 10- and 30-second checks when available. The dashed line holds the
+latest value until the next reading. A step marks when the new value was
+reported. The actual change may have happened earlier. A prior reading can
+carry into the start of a draw. Without a prior value the line starts at the
+first successful reading. Unsupported or missing readings show N/A when no
+usable values are available.
+
+The equipment snapshot's `setpoint_conversion` specifies `supported`, `unit`,
+`divisor` and `offset`. The plot divides `setpoint1_raw` by the divisor, adds
+the offset, then converts Celsius to Fahrenheit when needed. A mismatched
+unit produces a warning and the reading is skipped. For unsupported heaters
+use `{"supported": false}`. Raw logs are unchanged.
+
+Generate a single plot manually from the repository directory with one of these commands.
+
+```bash
+python3 -m software.plots.water_draw_temperature_dynamic /path/to/run
+python3 -m software.plots.water_draw_temperature /path/to/run
+python3 -m software.plots.water_draw_cold_temperature /path/to/run
+```
+
+The second command retains the original shared temperature scale and writes
+`water_draw_temperature.png`. The third generates the separate cold-water plot.
 
 To launch the controller in manual mode from Make, disable its heartbeat:
 

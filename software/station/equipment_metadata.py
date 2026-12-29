@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import warnings
 import math
 from pathlib import Path
 from typing import Any
@@ -92,6 +93,40 @@ def _public_setpoint_conversion(value: Any) -> dict[str, Any]:
     if value["divisor"] <= 0:
         raise ValueError("setpoint_conversion.divisor must be positive")
     return {field: value[field] for field in ("supported", "unit", "divisor", "offset")}
+
+
+def convert_setpoint_f(raw: str | int | float | None, unit: str | None,
+                       equipment: dict[str, Any]) -> float | None:
+    """Convert a device setpoint to unrounded Fahrenheit. None means unavailable."""
+    if "setpoint_conversion" not in equipment:
+        return None
+    settings = _public_setpoint_conversion(equipment["setpoint_conversion"])
+    if not settings["supported"] or raw is None or isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(value):
+        return None
+    if unit != settings["unit"]:
+        warnings.warn(
+            f"Skipping CTA setpoint: reported unit {unit!r}, expected {settings['unit']!r}",
+            stacklevel=2,
+        )
+        return None
+    value = value / settings["divisor"] + settings["offset"]
+    if unit == "C":
+        value = value * 1.8 + 32
+    return value if math.isfinite(value) else None
+
+
+def event_setpoint_f(row: dict[str, str], equipment: dict[str, Any]) -> float | None:
+    """Read one successful CTA query completion, skipping duplicate intermediate rows."""
+    if (row.get("command") != "get_setpoints" or row.get("event") != "query_completed"
+            or row.get("result") != "success"):
+        return None
+    return convert_setpoint_f(row.get("setpoint1_raw"), row.get("setpoint_unit"), equipment)
 
 
 def public_equipment_record(equipment: dict[str, Any]) -> dict[str, Any]:
