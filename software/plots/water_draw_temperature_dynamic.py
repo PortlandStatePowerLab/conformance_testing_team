@@ -1,5 +1,7 @@
 """Plot hot-water draws with independent temperature scales and reported CTA setpoints."""
 
+from __future__ import annotations
+
 import argparse
 import csv
 import json
