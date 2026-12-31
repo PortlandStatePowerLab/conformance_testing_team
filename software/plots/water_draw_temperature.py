@@ -12,6 +12,10 @@ from pathlib import Path
 
 from matplotlib.figure import Figure
 
+if __package__ in (None, ""):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 OUTPUT_NAME = "water_draw_temperature.png"
 
 
@@ -32,9 +36,10 @@ class Draw:
     reason: str
     threshold: float | None
     kind: str
+    gallons: float | None = None
 
 
-def load_draws(directory: Path) -> list[Draw]:
+def load_draws(directory: Path, *, cold: bool = False) -> list[Draw]:
     draws = []
     for path in directory.glob("water_draw_*.csv"):
         with path.open(encoding="utf-8-sig", newline="") as handle:
@@ -52,7 +57,7 @@ def load_draws(directory: Path) -> list[Draw]:
             if row.get("valve_state") == "closed":
                 stop = timestamp
                 continue  # Closing rows repeat the last snapshot; they are not fresh samples.
-            temp, flow = finite(row.get("hot_temp_f")), finite(row.get("flow_gpm"))
+            temp, flow = finite(row.get("cold_temp_f" if cold else "hot_temp_f")), finite(row.get("flow_gpm"))
             if temp is not None or flow is not None:
                 samples.append((timestamp, temp, flow))
         if not samples or not any(flow is not None and flow > 0 for _, _, flow in samples):
@@ -72,7 +77,7 @@ def load_draws(directory: Path) -> list[Draw]:
                 try:
                     record = json.loads(payload)
                     if prefix == "WATER_DRAW_READY":
-                        threshold = finite(record.get("stop_temp_f"))
+                        threshold = None if cold else finite(record.get("stop_temp_f"))
                         kind = str(record.get("draw_type", "")).replace("_", " ")
                     elif prefix == "WATER_DRAW_VALVE_OPEN":
                         start = datetime.fromisoformat(record["timestamp_pacific"]).replace(tzinfo=None)
@@ -82,7 +87,8 @@ def load_draws(directory: Path) -> list[Draw]:
                 except (ValueError, KeyError, TypeError):
                     continue
         event_id = next((row["event_id"] for row in rows if row.get("event_id")), path.stem)
-        draws.append(Draw(event_id, start, stop or samples[-1][0], samples, reason, threshold, kind))
+        gallons = finite(rows[-1].get("accumulated_volume_gal"))
+        draws.append(Draw(event_id, start, stop or samples[-1][0], samples, reason, threshold, kind, gallons))
     events = directory / "orchestrator_events.csv"
     if events.is_file():
         with events.open(encoding="utf-8-sig", newline="") as handle:
@@ -100,14 +106,16 @@ def load_draws(directory: Path) -> list[Draw]:
     return sorted(draws, key=lambda draw: draw.start)
 
 
-def build_figure(directory: Path, *, side_by_side: bool = False) -> Figure:
+def build_figure(directory: Path, *, side_by_side: bool = False, cold: bool = False,
+                 configure_panel=None) -> Figure:
     from software.plots.generate_temperature_power_water_plot import TEMPERATURE_COLOR
     from software.plots.run_plot import _command_phases
     from software.plots.run_plot_water import WATER_COLOR, STATUS_COLORS
     from software.plots.state_verification_plot import load_verification_data, verification_status
     from software.station.equipment_metadata import equipment_title_line
 
-    draws = load_draws(directory)
+    temperature_label = "Cold Water Temperature" if cold else "Hot Water Temperature"
+    draws = load_draws(directory, cold=cold)
     if not draws:
         raise ValueError("no water draws with recorded flow and temperature")
     event_file = directory / "cta_events.csv"
@@ -169,11 +177,15 @@ def build_figure(directory: Path, *, side_by_side: bool = False) -> Figure:
         command_axis.tick_params(axis="x", bottom=False, labelbottom=False)
         command_axis.set_title(f"{draw.event_id}" + (f" ({draw.kind})" if draw.kind else "")
                                + ("\n" if side_by_side else " | ")
-                               + f"Stop at {duration:.2f} min: {draw.reason.replace('_', ' ')}",
-                               fontsize=10, loc="left", pad=8)
+                               + f"Stop at {duration:.2f} min: {draw.reason.replace('_', ' ')}"
+                               + (f"  |  {draw.gallons:.2f} gal" if cold and draw.gallons is not None else ""),
+                               fontsize=12, loc="left", pad=8)
         minutes = [elapsed(timestamp) for timestamp, _, _ in draw.samples]
+        peak = max(temp for _, temp, _ in draw.samples if temp is not None)
+        legend_name = temperature_label if cold else "Temperature"
+        legend_label = f"{legend_name} (Max: {peak:.2f} °F)"
         temperature, = axis.plot(minutes, [temp if temp is not None else math.nan for _, temp, _ in draw.samples],
-                                 color=TEMPERATURE_COLOR, label="Hot Water Temperature", linewidth=1.35, zorder=5)
+                                 color=TEMPERATURE_COLOR, label=legend_label, linewidth=1.35, zorder=5)
         flow, = flow_axis.plot(minutes, [value if value is not None else math.nan for _, _, value in draw.samples],
                                color=WATER_COLOR, label="Water Draw", linewidth=1.1, alpha=.62)
         flow_axis.fill_between(minutes, [value if value is not None else math.nan for _, _, value in draw.samples],
@@ -186,16 +198,19 @@ def build_figure(directory: Path, *, side_by_side: bool = False) -> Figure:
             axis.axvline(x, color="#555555", linestyle="--", linewidth=.8)
             axis.text(x, .02, label, transform=axis.get_xaxis_transform(), rotation=90,
                       va="bottom", ha="right", fontsize=8, color="#444444")
-        axis.set_ylabel("Hot Water Temperature (°F)", color=TEMPERATURE_COLOR)
+        axis.set_ylabel(f"{temperature_label} (°F)", color=TEMPERATURE_COLOR)
         axis.tick_params(axis="y", colors=TEMPERATURE_COLOR)
         flow_axis.set_ylabel("Water Flow (GPM)", color=WATER_COLOR)
         flow_axis.tick_params(axis="y", colors=WATER_COLOR)
-        axis.set_ylim(minimum - margin, maximum + max(10, (maximum - minimum) * .20))
+        axis.set_ylim(minimum - margin, maximum + max(2 if cold else 10, (maximum - minimum) * .20))
         flow_axis.set_ylim(0, max(4.5, max_flow * 1.2))
         axis.set_xlim(left, right)
         axis.tick_params(axis="x", bottom=False, labelbottom=False)
         axis.grid(color="#b0b0b0", alpha=.45)
-        axis.legend(handles=handles, loc="upper center", ncol=len(handles), fontsize=8)
+        if configure_panel is None:
+            axis.legend(handles=handles, loc="upper center", ncol=len(handles), fontsize=10)
+        else:
+            configure_panel(axis, draw, handles, phases)
         reports = verification.reports if verification is not None else ()
         segments = []
         for pos, report in enumerate(reports):
@@ -226,6 +241,9 @@ def build_figure(directory: Path, *, side_by_side: bool = False) -> Figure:
         state_axis.set_yticks([])
         state_axis.set_ylabel("Operational\nState", rotation=0, ha="right", va="center", labelpad=10)
         state_axis.set_xlabel("Minutes since valve opened")
+        for scale in (axis.yaxis, flow_axis.yaxis, state_axis.xaxis):
+            scale.label.set_fontsize(12)
+            scale.set_tick_params(labelsize=11)
         for band in (command_axis, state_axis):
             for spine in band.spines.values():
                 spine.set_color("#777777")
@@ -233,10 +251,12 @@ def build_figure(directory: Path, *, side_by_side: bool = False) -> Figure:
     return figure
 
 
-def generate(directory: Path, output_path: Path | None = None, *, side_by_side: bool = False) -> Path:
+def generate(directory: Path, output_path: Path | None = None, *, side_by_side: bool = False, cold: bool = False) -> Path:
     directory = Path(directory).resolve()
-    figure = build_figure(directory, side_by_side=side_by_side)
+    figure = build_figure(directory, side_by_side=side_by_side, cold=cold)
     name = "water_draw_temperature_side_by_side.png" if side_by_side else OUTPUT_NAME
+    if cold:
+        name = name.replace("water_draw_temperature", "water_draw_cold_temperature")
     destination = Path(output_path or directory / name).resolve()
     try:
         figure.savefig(destination, dpi=160, bbox_inches="tight")

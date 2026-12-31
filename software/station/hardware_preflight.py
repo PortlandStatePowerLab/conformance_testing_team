@@ -28,7 +28,7 @@ from software.conformance_test_runner import (
 from software.cold_water.station_sensor_source import (
     build_station_sensor_session,
 )
-from software.scheduling.schedule_parser import load_schedule
+from software.scheduling.schedule_parser import controller_outside_comm_mode, load_schedule
 from software.sensors.sensor_configuration_loader import (
     load_sensor_configuration,
 )
@@ -218,7 +218,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--disable-outside-communication-heartbeat",
         action="store_true",
-        help="report that recurring outside-communication refreshes are disabled",
+        help="report that the CTA controller will run in manual outside-communication mode",
     )
     parser.add_argument(
         "--power-configuration-dir",
@@ -256,11 +256,9 @@ def run_preflight(
         (
             "outside communication heartbeat",
             lambda: (
-                "manual; no automatic prerequisites or heartbeats"
-                if not all(event.automatic_outside_communication for event in load_schedule(args.schedule))
-                else "disabled; 15-second command prerequisites remain enabled"
-                if args.disable_outside_communication_heartbeat
-                else "enabled; refresh interval 13 minutes 30 seconds"
+                "auto; CTA controller refreshes every 4 minutes"
+                if controller_outside_comm_mode(load_schedule(args.schedule), args.disable_outside_communication_heartbeat) == "auto"
+                else "manual; explicit schedule rows only"
             ),
         ),
         (

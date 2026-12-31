@@ -23,6 +23,47 @@ You should now see the conformance test schedule open and ready to use
 * The schedule-gui python script times out after 168 hours (7 days) of no post or get requests so that the service ends in case someone forgets about the tmux or python script running
 
 
+## Serial recording warnings
+
+If the controller reports a recording failure, the GUI shows **Serial
+frame recording incomplete** with the reason through the end of the run.
+The runner continues the schedule and preserves command outcomes and
+pass/fail decisions. The workbook records the warning on **Communication
+Health**. The runner uses `serial_recording_failed` events and checks
+new controller log output as a fallback, including at shutdown.
+
+Before relying on `cta_serial_frames.csv`, check the run's `cta_controller.log`
+for "Cannot start serial frame recording", "Serial frame recording failed"
+or "Serial frame recording stopped". Check that the trace covers the expected
+final exchanges. A trace can end early with consecutive sequence numbers.
+If storage itself fails, both warning sources and the GUI status file
+may be unavailable. Workbook generation still requires its usual source
+files. A missing warning alone cannot establish trace completeness.
+
+## Scheduled CTA command status
+
+The GUI shows dispatch while a command is pending. With controller events
+that include an execution assessment, the GUI distinguishes Link and
+Application rejections, displays available NAK reasons, and flags uncertain
+execution. Acknowledgment alone does not verify physical heater operation.
+Check the matching event ID in `cta_events.csv` for the recorded details.
+The `bad_crc` status identifies a checksum error during the wait. The
+damaged frame may have been unrelated to the scheduled command.
+The `serial_disconnected` status means the controller detected port loss
+while waiting for an acknowledgment or reply. Command execution is unknown.
+Older completion rows retain the previous labels. Test decisions and
+workbook outcomes continue to use the original result codes.
+
+The Python runner reads `cta_events.csv` from the beginning on first use.
+It keeps the header and byte position in memory and resumes after the last
+complete CSV record. A partial line or quoted multiline field waits for
+the next append. No checkpoint file is added to the run directory.
+
+Keep the event log append-only during a run. If the file identity changes,
+the file shrinks below the saved position, or the last 128 bytes before
+that position change, the reader starts over. Replacing a log with a copy
+can replay old events. In-place edits earlier in the file can go undetected.
+
 ## Manually run a start a test schedule
 The human-editable test definition is
 `software/schedules/conformance_test_schedule_main.xlsx`. Running the test runner imports
@@ -35,6 +76,11 @@ worksheet. Python derives `event_id`, `event_type`, and expected operational
 states from the action instead of relying on Excel to calculate formulas.
 `phase` is optional descriptive information.
 
+For hand-edited CSV schedules, use unique CTA event IDs such as `shed_1`.
+The controller splits each line at commas. Validation rejects CTA IDs
+containing commas, double quotes or line breaks before writing the controller
+schedule or preview. The error identifies the schedule row to correct.
+
 For Basic DR commands, `event_duration_minutes` accepts a whole number from
 1 through 2150, or `max`. The compiler rounds a numeric duration up to the
 next CTA-2045 duration-byte value so the encoded event does not expire early.
@@ -44,19 +90,19 @@ blank omits the optional payload byte, while values 0 through 10 include it.
 Zero means off, 1 is least efficient, 9 is most efficient, and 10 requests
 vacation mode (which an SGD is not required to support). Existing XLSX and CSV
 schedules without this optional column retain the original 7-byte request.
-Beginning with the first CTA command prerequisite, the compiler automatically
-refreshes outside communication every 10 minutes for the entire
-test, including run-normal periods. The heartbeat stops at test end. These
-generated refreshes do not repeat or extend user commands; all user-entered CTA
-commands and their 15-second outside-communication prerequisites retain their
-scheduled times.
+In the GUI, **Automatic Outside Communication** is checked by default.
+Automatic mode launches the CTA controller with its four-minute heartbeat.
+Python leaves CTA command times as entered and generates no Outside
+Communication rows or per-command lead-ins.
+Rebuild the CTA controller with support for `--outside-comm` before running
+the orchestrator on the station.
 
-In the GUI, **Automatic Outside Communication** is checked by default. Uncheck
-it to schedule Outside Communication as an ordinary CTA event at any chosen
-time. Manual mode disables every automatic prerequisite and heartbeat, including
-the initial message. State and commodity polling continue normally. Outside
-Communication rows have no duration or advanced arguments. Remove manual rows
-before switching back to automatic mode; rows are never silently deleted.
+Uncheck the option to schedule each Outside Communication command explicitly.
+For a test that needs a 15-second lead-in, enter both the Outside Communication
+row and the CTA command at the desired times. State and commodity polling
+continue normally. Remove manual Outside Communication rows before switching
+back to automatic mode.
+
 The choice is saved in the CSV's optional `automatic_outside_communication`
 column and copied into each run. Existing schedules default to automatic mode.
 Normal shutdown still sends Run Normal and reports outside communication
@@ -101,19 +147,41 @@ fresh states remain unavailable, the wait fails after the observation deadline
 plus 12 hours. Schedule duration previews include recovery allowances and are
 estimates, not the actual start times of TBD draws.
 
-Completed tests also generate `water_draw_temperature.png` when draw data
-contains recorded water flow and outlet temperatures. The image has one panel
-per draw, showing temperature and flow against minutes since valve opening,
-with consistent vertical scales, the recorded stop reason, and the temperature
-threshold from the draw log when available. Closing rows that repeat the last
-sensor reading are excluded. Each close-up runs from valve opening to closure,
-with command shading, a blue water-draw region,
-and an operational-state band using the standard plot colors; power is omitted.
-Regenerate it for an existing run with
-`python3 -m software.plots.water_draw_temperature /path/to/run`.
+Completed tests generate `water_draw_temperature_dynamic.png` for draws with
+positive flow and recorded outlet temperatures. Each panel runs from valve
+opening to closure, excluding repeated closing samples. Panels share a flow
+scale. Each temperature axis fits the measured outlet temperatures, reported
+CTA setpoints and any draw stop threshold. Command shading and the operational
+state band use their own recorded timestamps.
 
-The heartbeat is enabled by default. Disable only the recurring refreshes for
-a controlled comparison while retaining every command prerequisite:
+**Normal Temp Setpoint** shows the configured baseline from the run's
+`equipment.json`. **CTA Temp Setpoint** uses successful `get_setpoints` query
+completions in `cta_events.csv`. Dots mark readings during the draw, including
+both the 10- and 30-second checks when available. The dashed line holds the
+latest value until the next reading. A step marks when the new value was
+reported. The actual change may have happened earlier. A prior reading can
+carry into the start of a draw. Without a prior value the line starts at the
+first successful reading. Unsupported or missing readings show N/A when no
+usable values are available.
+
+The equipment snapshot's `setpoint_conversion` specifies `supported`, `unit`,
+`divisor` and `offset`. The plot divides `setpoint1_raw` by the divisor, adds
+the offset, then converts Celsius to Fahrenheit when needed. A mismatched
+unit produces a warning and the reading is skipped. For unsupported heaters
+use `{"supported": false}`. Raw logs are unchanged.
+
+Generate a single plot manually from the repository directory with one of these commands.
+
+```bash
+python3 -m software.plots.water_draw_temperature_dynamic /path/to/run
+python3 -m software.plots.water_draw_temperature /path/to/run
+python3 -m software.plots.water_draw_cold_temperature /path/to/run
+```
+
+The second command retains the original shared temperature scale and writes
+`water_draw_temperature.png`. The third generates the separate cold-water plot.
+
+To launch the controller in manual mode from Make, disable its heartbeat:
 
 ```bash
 make run-water HEARTBEAT=false
@@ -239,8 +307,23 @@ orchestrator events, process logs, and a human-readable
 `conformance_test_report.xlsx` workbook. The workbook is generated when the run
 closes and contains Event Timeline, Device Information, Master Schedule, and
 Commodity Summary sheets. The detailed source CSV files remain unchanged.
+The last Event Timeline column carries the event ID when available. Use it
+to match scheduled actions and delayed Advanced Load Up checks to the Master
+Schedule. The Communication Health sheet shows interrupted dispatches as
+`dispatch_unconfirmed` because execution is uncertain. It lists the delayed
+GET separately from the SET, including successful replies, errors and missing
+outcomes after a recorded GET attempt. A successful GET confirms a reply
+and does not establish a physical heating response. These entries do not
+change the test verdict or trigger another command.
 The timeline retains the existing approximately 30-second operational-state
 readings; commodity records remain on their one-minute cadence.
+
+The operational-state verification plot matches scheduled command outcomes
+to the enabled master schedule by event ID and action. Each completion starts
+its own phase, even for consecutive identical commands. The grace period
+starts at completion. A delayed Advanced Load Up check cannot replace the
+original SET outcome. Older recordings without identified outcomes use
+acknowledgements and action order, which can merge consecutive commands.
 
 The `saved_data/conformance_runs/` directory is its own Git repository. After
 final reports and plots are generated, a hardware run commits only its

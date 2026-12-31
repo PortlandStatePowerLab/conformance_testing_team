@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 from collections import defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta
 from pathlib import Path
 
@@ -35,6 +35,7 @@ class ExpectedPhase:
     expected_states: frozenset[int]
     accepted: bool = True
     result: str = ""
+    event_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -71,12 +72,13 @@ def _acknowledged(row: dict[str, str]) -> bool:
 
 
 def load_verification_data(run_directory: Path | str) -> VerificationData:
-    """Load scheduled expectations, acknowledged commands, and state reports."""
+    """Match scheduled outcomes to expectations, retaining older ACK-only logs."""
     directory = Path(run_directory).resolve()
     if not directory.is_dir():
         raise NotADirectoryError(f"run directory not found: {directory}")
 
     scheduled: dict[str, deque[frozenset[int]]] = defaultdict(deque)
+    by_id: dict[str, tuple[str, frozenset[int]]] = {}
     for row in _read_csv(directory / "master_schedule.csv"):
         action = row.get("action", "").strip().lower()
         if not _enabled(row.get("enabled", "")) or _phase_name(action) is None:
@@ -85,12 +87,15 @@ def load_verification_data(run_directory: Path | str) -> VerificationData:
         if not expected:
             raise ValueError(f"scheduled CTA action has no expected states: {action}")
         scheduled[action].append(expected)
+        event_id = row.get("event_id", "").strip()
+        if event_id:
+            if event_id in by_id:
+                raise ValueError(f"duplicate scheduled CTA event_id: {event_id}")
+            by_id[event_id] = (action, expected)
 
-    phases: list[ExpectedPhase] = []
     reports: list[StateReport] = []
     event_rows = _read_csv(directory / "cta_events.csv")
     for row in event_rows:
-        command = row.get("command", "").strip().lower()
         if row.get("event", "").strip().lower() == "operational_state":
             raw_code = row.get("operational_state", "").strip()
             if raw_code:
@@ -102,6 +107,78 @@ def load_verification_data(run_directory: Path | str) -> VerificationData:
                     )
                 )
 
+    outcomes = [
+        row for row in event_rows
+        if row.get("event", "") in {"command_completed", "command_rejected", "command_exception"}
+        and row.get("source", "").strip() in {"", "schedule"}
+        and row.get("event_id", "").strip()
+        and _phase_name(row.get("command", ""))
+    ]
+    indexed = bool(by_id and outcomes)
+    if indexed:
+        phases = _scheduled_phases(outcomes, by_id)
+        verification_end = None
+    else:
+        phases, verification_end = _legacy_phases(event_rows, scheduled)
+
+    if not phases:
+        raise ValueError("no matching scheduled CTA phases found")
+    if not reports:
+        raise ValueError("no reported operational states found")
+    phases.sort(key=lambda item: item.timestamp)
+    if verification_end is None:
+        # Older sessions may have only an ACK for the final cleanup command.
+        cleanup_times = [
+            _timestamp(row["timestamp_pacific"])
+            for row in event_rows
+            if row.get("command", "").strip().lower() == "run_normal"
+            and ((not indexed and _acknowledged(row)) or (
+                row.get("source") == "shutdown" and row.get("event") == "command_completed"
+                and row.get("result") in {"ok", "success"}
+            ))
+            and _timestamp(row["timestamp_pacific"]) > phases[-1].timestamp
+        ]
+        if cleanup_times:
+            verification_end = min(cleanup_times)
+    return VerificationData(
+        tuple(phases),
+        tuple(sorted(reports, key=lambda item: item.timestamp)),
+        verification_end,
+    )
+
+
+def _scheduled_phases(
+    outcomes: list[dict[str, str]],
+    by_id: dict[str, tuple[str, frozenset[int]]],
+) -> list[ExpectedPhase]:
+    # Device ACKs do not carry schedule IDs. Only the controller's terminal
+    # outcome identifies the action, including consecutive identical commands.
+    phases = []
+    seen = set()
+    for row in outcomes:
+        event_id = row["event_id"].strip()
+        command = row["command"].strip().lower()
+        if event_id in seen or event_id not in by_id:
+            continue
+        action, expected = by_id[event_id]
+        name = _phase_name(command)
+        if action != command or name is None:
+            continue
+        result = row.get("result", "").strip().lower()
+        accepted = row["event"] == "command_completed" and result in {"ok", "success"}
+        phases.append(ExpectedPhase(
+            _timestamp(row["timestamp_pacific"]), name, expected,
+            accepted, "" if accepted else result or row["event"], event_id,
+        ))
+        seen.add(event_id)
+    return phases
+
+
+def _legacy_phases(
+    event_rows: list[dict[str, str]],
+    scheduled: dict[str, deque[frozenset[int]]],
+) -> tuple[list[ExpectedPhase], datetime | None]:
+    phases: list[ExpectedPhase] = []
     verification_end = None
     for phase in _command_phases(event_rows):
         if scheduled[phase.command]:
@@ -124,29 +201,7 @@ def load_verification_data(run_directory: Path | str) -> VerificationData:
             # Its acknowledgement ends verification of the last test phase.
             verification_end = phase.timestamp
 
-    # Consecutive Normal acknowledgements are intentionally collapsed by the
-    # phase parser. Detect a cleanup Normal that follows the final scheduled
-    # phase directly from the event records as well.
-    if phases and verification_end is None:
-        cleanup_times = [
-            _timestamp(row["timestamp_pacific"])
-            for row in event_rows
-            if row.get("command", "").strip().lower() == "run_normal"
-            and _acknowledged(row)
-            and _timestamp(row["timestamp_pacific"]) > phases[-1].timestamp
-        ]
-        if cleanup_times:
-            verification_end = min(cleanup_times)
-
-    if not phases:
-        raise ValueError("no acknowledged scheduled CTA phases found")
-    if not reports:
-        raise ValueError("no reported operational states found")
-    return VerificationData(
-        tuple(sorted(phases, key=lambda item: item.timestamp)),
-        tuple(sorted(reports, key=lambda item: item.timestamp)),
-        verification_end,
-    )
+    return phases, verification_end
 
 
 def _phase_at(phases: tuple[ExpectedPhase, ...], timestamp: datetime) -> ExpectedPhase | None:
@@ -235,13 +290,7 @@ def plot_state_verification(
     display_end = _shift(actual_end, actual_start, display_start)
 
     phases = tuple(
-        ExpectedPhase(
-            _shift(item.timestamp, actual_start, display_start),
-            item.name,
-            item.expected_states,
-            item.accepted,
-            item.result,
-        )
+        replace(item, timestamp=_shift(item.timestamp, actual_start, display_start))
         for item in data.phases
     )
     reports = tuple(
@@ -251,11 +300,10 @@ def plot_state_verification(
         for item in data.reports
         if item.timestamp < actual_end
     )
-    if (phases[0].timestamp - display_start).total_seconds() <= grace_seconds:
-        first = phases[0]
-        phases = (ExpectedPhase(
-            display_start, first.name, first.expected_states, first.accepted, first.result
-        ),) + phases[1:]
+    # Only legacy plots align the first ACK to the start of the graph.
+    # Moving a recorded completion would shorten its actual grace interval.
+    if not phases[0].event_id and (phases[0].timestamp - display_start).total_seconds() <= grace_seconds:
+        phases = (replace(phases[0], timestamp=display_start),) + phases[1:]
 
     if show:
         import matplotlib.pyplot as plt
@@ -275,7 +323,7 @@ def plot_state_verification(
     total_seconds = max((display_end - display_start).total_seconds(), 1)
     for start, end, phase in _segments(
         phases,
-        lambda item: (item.name, item.expected_states, item.accepted, item.result),
+        lambda item: (item.event_id, item.name, item.expected_states, item.accepted, item.result),
         display_end,
     ):
         command_axis.axvspan(

@@ -147,16 +147,14 @@ class MasterScheduleTests(unittest.TestCase):
         events = load_schedule(MASTER_SCHEDULE)
         self.assertEqual(events[-1].event_id, "test_end")
 
-    def test_outside_communication_is_generated_fifteen_seconds_early(self):
+    def test_cta_commands_keep_explicit_schedule_times(self):
         events = load_schedule(MASTER_SCHEDULE)
         generated = generate_cta_events(events)
-        first_cta = next(event for event in events if event.event_type == "cta")
-        first = generated[0]
         self.assertEqual(
-            first.event_id, f"auto_outside_comm_for_{first_cta.event_id}"
+            [(event.event_id, event.offset_seconds) for event in generated],
+            [(event.event_id, event.offset_seconds) for event in events if event.event_type == "cta"],
         )
-        self.assertEqual(first.offset_seconds, first_cta.offset_seconds - 15)
-        self.assertEqual(first.command_code, "o")
+        self.assertTrue(all(event.command_code != "o" for event in generated))
 
     def test_overlapping_draws_are_rejected(self):
         rows = [
