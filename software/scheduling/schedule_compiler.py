@@ -104,6 +104,27 @@ def _scheduled_time(test_start: datetime, event: GeneratedCtaEvent) -> datetime:
     )
 
 
+def controller_row(event: GeneratedCtaEvent, epoch: int) -> dict[str, object]:
+    """Use the same wire fields for initial and valve-triggered commands."""
+    return {
+        "time": epoch,
+        "command": event.command_code,
+        "argument": (
+            event.advanced_duration_minutes
+            if event.advanced_duration_minutes is not None
+            else ("" if event.duration_byte is None else event.duration_byte)
+        ),
+        "event_id": event.event_id,
+        "value": "" if event.advanced_value is None else event.advanced_value,
+        "units": "" if event.advanced_units is None else event.advanced_units,
+        "efficiency": (
+            ""
+            if event.advanced_efficiency is None
+            else event.advanced_efficiency
+        ),
+    }
+
+
 def compile_cta_schedule(
     master_schedule: Path | str,
     *,
@@ -124,25 +145,7 @@ def compile_cta_schedule(
     preview_rows: list[dict[str, object]] = []
     for event in cta_events:
         scheduled = _scheduled_time(test_start, event)
-        machine_rows.append(
-            {
-                "time": int(scheduled.timestamp()),
-                "command": event.command_code,
-                "argument": (
-                    event.advanced_duration_minutes
-                    if event.advanced_duration_minutes is not None
-                    else ("" if event.duration_byte is None else event.duration_byte)
-                ),
-                "event_id": event.event_id,
-                "value": "" if event.advanced_value is None else event.advanced_value,
-                "units": "" if event.advanced_units is None else event.advanced_units,
-                "efficiency": (
-                    ""
-                    if event.advanced_efficiency is None
-                    else event.advanced_efficiency
-                ),
-            }
-        )
+        machine_rows.append(controller_row(event, int(scheduled.timestamp())))
         preview_rows.append(
             {
                 "event_id": event.event_id,

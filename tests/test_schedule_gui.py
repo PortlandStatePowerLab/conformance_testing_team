@@ -258,6 +258,14 @@ class ScheduleGuiTests(unittest.TestCase):
         self.assertEqual([draw.dependent_end for draw in draws], [False, True, True])
         self.assertTrue(summary["dependent_end"])
 
+    def test_first_draw_command_survives_editor_round_trip(self):
+        path = REPOSITORY_ROOT / "software/gui/gui_schedules/FHR-Shed-at-first-draw.csv"
+        with tempfile.TemporaryDirectory() as directory:
+            destination, summary = save_schedule(Path(directory), "fhr_shed", load_schedule_rows(path))
+            commands = [e for e in load_schedule(destination) if e.event_type == "cta"]
+            self.assertEqual(summary["cta_events"], 2)
+            self.assertEqual({e.action: e.dependent_end for e in commands}, {"run_normal": False, "shed": True})
+
     def test_fhr_doe_one_hour_schedule_saves_and_reloads(self):
         path = REPOSITORY_ROOT / "software" / "gui" / "gui_schedules" / "FHR-DOE-1hr.csv"
         rows = load_schedule_rows(path)

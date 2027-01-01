@@ -187,18 +187,42 @@ state band use their own recorded timestamps.
 ### Automatic FHR
 
 In the schedule editor select **First Hour Rating (FHR)** (off by default).
-Use Run Normal, one TBD Cut-in, one TBD Temp Drop, and a TBD Test End.
+Choose a fixed-time CTA command for preconditioning (for example, Run Normal
+at 00:00:00), one TBD Cut-in, one TBD Temp Drop, and a TBD Test End.
+The first enabled fixed-time demand-response row supplies the Cut-in states.
+The runner does not add a startup Run Normal command.
 See `software/gui/gui_schedules/FHR-DOE-1hr.csv`. Set the drop and maximum
 duration once. The runner generates additional draws with unique IDs.
 The CSV flags `fhr_enabled` and `fhr_grid_emergency` apply to the whole schedule.
 Older files without these columns default to both off.
+
+Optionally set the start time of **one CTA command** to `TBD` to send it
+when the first Temp Drop valve opens. For example, load
+`software/gui/gui_schedules/FHR-Shed-at-first-draw.csv` to precondition with
+Run Normal and request Shed for Max duration at the start of observation.
+Outside Communication still requires a fixed time. The initial controller
+CSV and preview contain only fixed-time commands. The master schedule retains
+the TBD row. At valve opening the runner queues the command once, together
+with any one-hour GE, using one locked update. The controller dispatches it
+on its next available scan. The hour starts at valve opening regardless of
+dispatch or acknowledgment latency.
+
+The Data page and **FHR Start Command** worksheet show the controller
+dispatch time relative to valve opening and the command result. Unconfirmed
+or rejected commands leave the observation running and produce a warning.
+Shutdown removes unclaimed dynamic rows. After an abnormal process exit,
+check schedule.csv for outstanding commands before restarting the controller.
 
 For all scheduled Temp Drop draws, raw sampling continues every 0.5 s.
 The reference is the highest valid outlet reading sampled at 15 s, 20 s,
 25 s and so on from valve opening. Each valid reading is compared with
 that peak minus the configured drop. There is no setpoint arming delay.
 
-* CTA still controls preconditioning up to valve closure at cut-in. Then the
+* After the preconditioning command is acknowledged, the runner skips the
+  Cut-in draw if both its heating OpState and fresh current confirm heating.
+  If idle OpState and fan/standby current agree, the valve opens and closes
+  at the matching heating OpState. Conflicting evidence waits for another
+  state report. With or without a Cut-in draw, the
   runner uses one-second RMS current observations from the power monitor.
   It shares the event timeline's current bands and hysteresis. Only fan and
   standby qualify after heating has been seen. Invalid or missing samples

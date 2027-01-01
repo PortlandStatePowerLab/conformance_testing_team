@@ -312,6 +312,7 @@ function renderTiles(container, stats, {live, now}) {
     const volume = draws.reduce((sum, d) => sum + (d.volume_gal || 0), 0);
     tiles.push(tile("First hour rating", [
       ["Heating", label(fhr.mode)],
+      ...(fhr.command ? [["First draw CTA", fhr.command + " (" + label(fhr.command_status) + ")"]] : []),
       ["Observation left", fhr.deadline ? fmtDuration(Math.max(0, fhr.deadline - at)) : "Preconditioning"],
       ["Next draw", fhr.release_at ? fmtDuration(Math.max(0, fhr.release_at - at)) : "-"],
       ["Draws / measured", `${draws.length} / ${fmtNum(volume, 2, "gal")}`],

@@ -9,12 +9,12 @@ from software.runtime.fhr_cycle import GE_ID, MAX_SAMPLE_GAP, OFF
 HEATING = {"element", "compressor", "combined"}
 
 
-def _command(path):
+def _command(path, event_id=GE_ID):
     sent = response = result = reason = None
     try:
         with path.open(encoding="utf-8-sig", newline="") as handle:
             for row in csv.DictReader(handle):
-                if row.get("event_id") != GE_ID:
+                if row.get("event_id") != event_id:
                     continue
                 event = row.get("event")
                 if event == "command_sent":
@@ -30,6 +30,27 @@ def _command(path):
 
 def _stamp(epoch):
     return pacific_timestamp(datetime.fromtimestamp(epoch, timezone.utc))
+
+
+def assess_deferred(directory, command, opened_epoch):
+    """Use the controller dispatch timestamp, rather than runner poll time."""
+    sent, response, result, reason = _command(directory / "cta_events.csv", command.event_id)
+    label = command.action.replace("_", " ").title()
+    report = {"Command": label, "Event ID": command.event_id, "Valve opened (Pacific)": _stamp(opened_epoch),
+              "Controller dispatch (Pacific)": sent or "Not recorded",
+              "Controller result time (Pacific)": response or "Not recorded",
+              "Command result": result or "unconfirmed", "Result detail": reason or ""}
+    warnings = []
+    if result != "ok":
+        warnings.append(f"{label} at first Temp Drop was not confirmed ({result or 'no response'}).")
+    try:
+        stamp = datetime.fromisoformat(sent or "")
+        if stamp.tzinfo is None:
+            raise ValueError
+        report["Dispatch after valve opening (s)"] = round(stamp.timestamp() - opened_epoch, 3)
+    except ValueError:
+        warnings.append(f"No valid controller dispatch timestamp for {label} at first Temp Drop.")
+    return report, warnings
 
 
 def assess_ge(directory: Path, scheduled, samples, end):

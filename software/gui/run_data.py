@@ -121,6 +121,7 @@ class RunData:
         self.fhr = {}
         self.run_warnings = []
         self.ge_performance = {}
+        self.fhr_cta_result = {}
         self._last_power: tuple[float, float] | None = None
         self._tails = {
             name: CsvTail(self.directory / name)
@@ -174,6 +175,12 @@ class RunData:
                                         release={"t": t, "trigger": "fhr_one_hour"})
         if kind == "run_warning" and details.get("message"):
             self.run_warnings.append(details["message"])
+        elif kind == "fhr_cta":
+            self.fhr["command"] = details.get("action", event_id).replace("_", " ").title()
+            self.fhr["command_status"] = row.get("status")
+        elif kind == "fhr_cta_result":
+            self.fhr_cta_result = details
+            self.fhr["command_status"] = details.get("Command result")
         elif kind == "ge_performance":
             self.ge_performance = details
         if kind == "fhr_heating":
@@ -355,6 +362,7 @@ class RunData:
             "run_name": self.directory.name,
             "fhr": dict(self.fhr),
             "ge_performance": self.ge_performance,
+            "fhr_cta_result": self.fhr_cta_result,
             "test_start": self.test_start,
             "last_data": last_data,
             "elapsed_seconds": elapsed,

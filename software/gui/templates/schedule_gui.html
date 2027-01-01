@@ -168,7 +168,7 @@
       </div>
       <label class="checkbox-label"><input type="checkbox" id="fhr-enabled"> First Hour Rating (FHR)</label>
       <label class="checkbox-label"><input type="checkbox" id="fhr-ge" disabled> Experimental Grid Emergency at one hour</label>
-      <div id="fhr-help" hidden>Use TBD Cut-in, TBD Temp Drop and TBD Test End. Wait 5 minutes after heating stops, then repeat automatically for one hour. Experimental final draw uses its own peak after a 30 s minimum. The previous cutoff determines credit only. GE requests heating suppression for the rounded-up Max draw time. It does not disconnect power.</div>
+      <div id="fhr-help" hidden>Set a fixed-time CTA preconditioning command. One optional TBD CTA command runs at the first Temp Drop valve opening. Use TBD Cut-in, TBD Temp Drop and TBD Test End. If already heating, the Cut-in draw is skipped. Wait 5 minutes after heating stops, then repeat automatically for one hour. Experimental final draw uses its own peak after a 30 s minimum. The previous cutoff determines credit only. GE requests heating suppression for the rounded-up Max draw time. It does not disconnect power.</div>
       <div class="scroll">
         <table>
           <thead><tr><th>Enabled</th><th>Start Time</th><th>Phase</th><th>Draw Type</th><th>Target (gal)</th><th>Expected flow (GPM)</th><th>Estimated duration</th><th>Temp Set (°F)</th><th>Temp Drop (°F)</th><th>Max time (min)</th><th>Stop Temp (°F)</th><th>Notes</th><th></th></tr></thead>
@@ -433,6 +433,11 @@ function updateView() {
     : "Manual mode: only your scheduled Outside Communication messages are sent during the test. State and commodity polling continue. Test termination sends Run Normal and reports outside communication disconnected.";
   for (const row of ctaBody.rows) {
     const action = rowValue(row, "action");
+    const allowTbd = document.querySelector("#fhr-enabled").checked && action !== "outside_communication";
+    const start = row.querySelector('[data-field="time_after_start"] input');
+    start.placeholder = allowTbd ? "HH:MM:SS or TBD" : "HH:MM:SS";
+    start.pattern = "[0-9]+:[0-5][0-9]:[0-5][0-9]" + (allowTbd ? "|[Tt][Bb][Dd]" : "");
+    start.title = allowTbd ? "Use TBD to send this command at the first Temp Drop valve opening" : "Time from test start";
     const advanced = action === "advanced_load_up";
     const durationCell = row.querySelector('[data-field="event_duration_minutes"]');
     durationCell.classList.toggle("irrelevant", action === "outside_communication");
@@ -515,6 +520,9 @@ function updateView() {
     else if (row.event_type === "cta") {
       const duration = row.event_duration_minutes || "?";
       details = `duration ${duration}${duration.toLowerCase() === "max" ? "" : " min"}${row.action === "advanced_load_up" ? `; value ${row.advanced_value || "?"} ${row.advanced_units || ""}; efficiency ${row.advanced_efficiency === "" ? "not included" : row.advanced_efficiency}` : ""}`;
+    }
+    if (row.event_type === "cta" && row.time_after_start.toUpperCase() === "TBD") {
+      details = "At first Temp Drop valve opening, " + details;
     }
     return {...row, id, details, sourceIndex};
   }).sort((a,b) => elapsedSeconds(a.time_after_start) - elapsedSeconds(b.time_after_start) || a.sourceIndex - b.sourceIndex);
@@ -798,7 +806,7 @@ function renderRun(run) {
   const recovery = run.cut_in_phase === "recovery" && recoveryRemaining !== null
     ? ` · Recovery timeout in ${clockText(recoveryRemaining)}`
     : "";
-  runStep.textContent = [run.message, run.state === "running" ? run.cta_status : "", next].filter(Boolean).join(" · ");
+  runStep.textContent = [run.message, run.state === "running" ? run.cta_status : "", run.state === "running" && run.pending_cta ? "Pending: " + run.pending_cta : "", next].filter(Boolean).join(" · ");
   runStep.hidden = !runStep.textContent;
   runDetails.textContent = `${[started, `${remainingLabel} ${clockText(remaining)}`].filter(Boolean).join(" · ")}${recovery}${run.error ? ` · ${run.error}` : ""}${warnings}`;
   const terminal = ["completed", "completed_with_warnings", "failed", "stopped"].includes(run.state);

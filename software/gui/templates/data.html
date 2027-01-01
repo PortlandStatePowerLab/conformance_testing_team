@@ -42,6 +42,10 @@
       <p id="run-loading" class="muted" hidden>Loading run data…</p>
     </div>
     <div class="card warnings" id="run-warnings" hidden></div>
+    <div class="card" id="start-report" hidden>
+      <h2>FHR start command</h2>
+      <table><tbody id="start-values"></tbody></table>
+    </div>
     <div class="card" id="ge-report" hidden>
       <h2>Grid Emergency response</h2>
       <p class="muted">Dispatch is the controller's send attempt. Measured heating is evaluated through valve closure.</p>
@@ -158,10 +162,12 @@ async function openRun(name) {
   $("#run-outcome").textContent = outcome.replaceAll("_", " ");
   $("#run-warnings").hidden = !stats.warnings.length;
   $("#run-warnings").replaceChildren(...stats.warnings.map(text => el("p", {text})));
-  const ge = Object.entries(stats.ge_performance || {});
-  $("#ge-report").hidden = !ge.length;
-  $("#ge-values").replaceChildren(...ge.map(([key, value]) =>
-    el("tr", {}, el("th", {text: key}), el("td", {text: String(value ?? "Unavailable")}))));
+  for (const [id, values] of [["start", stats.fhr_cta_result], ["ge", stats.ge_performance]]) {
+    const entries = Object.entries(values || {});
+    $(`#${id}-report`).hidden = !entries.length;
+    $(`#${id}-values`).replaceChildren(...entries.map(([key, value]) =>
+      el("tr", {}, el("th", {text: key}), el("td", {text: String(value ?? "Unavailable")}))));
+  }
   $("#run-outcome").className = `badge ${outcome}`;
   $("#run-times").textContent = stats.test_start
     ? `${fmtTime(stats.test_start, true)} – ${fmtTime(stats.finished ? stats.finished.t : stats.last_data, true)}` : "";

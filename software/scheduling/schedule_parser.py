@@ -455,8 +455,15 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
         errors.append("automatic_outside_communication must be the same on every schedule row")
     if True in modes and any(event.action == "outside_communication" for event in enabled_in_source_order):
         errors.append("Manual Outside Communication events require automatic_outside_communication=FALSE")
+    deferred = [e for e in enabled_in_source_order if e.event_type == "cta" and e.dependent_end]
+    if len(deferred) > 1:
+        errors.append("Only one TBD CTA command is allowed")
+    for command in deferred:
+        if not command.fhr_enabled or command.action not in CUT_IN_STATES_BY_ACTION:
+            errors.append(f"row {command.source_row}: TBD CTA requires FHR and a demand-response command")
     first_cta = next(
-        (event for event in enabled_in_source_order if event.event_type == "cta" and event.action != "outside_communication"),
+        (event for event in enabled_in_source_order if event.event_type == "cta"
+         and not event.dependent_end and event.action != "outside_communication"),
         None,
     )
     previous_draw: ScheduleEvent | None = None
@@ -468,7 +475,7 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
                 if not event.dependent_end:
                     errors.append(f"row {event.source_row}: Cut-in start time must be TBD")
                 elif first_cta is None:
-                    errors.append(f"row {event.source_row}: Cut-in requires an enabled CTA command")
+                    errors.append(f"row {event.source_row}: Cut-in requires an enabled CTA command with a fixed start time")
                 elif first_cta.action not in CUT_IN_STATES_BY_ACTION:
                     errors.append(
                         f"row {event.source_row}: CTA action '{first_cta.action}' does not define Cut-in states"
@@ -531,6 +538,9 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
             if replacement.draw_type == FHR_TEMP_DROP and first_fhr_draw is None:
                 first_fhr_draw = replacement
             previous_draw = replacement
+        elif event.event_type == "cta" and event.dependent_end:
+            # Keep the TBD marker. Only the runner knows the valve opening time.
+            continue
         elif event.dependent_end:
             if event.event_type != "test" or event.action != "end":
                 errors.append(f"row {event.source_row}: unsupported TBD start time")
@@ -602,7 +612,7 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
         if draws and (draws[-1].max_draw_minutes or 0) * 60 <= 30:
             errors.append("FHR Temp Drop Max time must exceed the 30 second final draw minimum")
         if any(e.fhr_grid_emergency for e in enabled_events):
-            if any(e.action == "grid_emergency" for e in enabled_events):
+            if any(e.action == "grid_emergency" and not e.dependent_end for e in enabled_events):
                 errors.append("Remove manual Grid Emergency when automatic FHR GE is selected")
             if draws:
                 try:
@@ -634,7 +644,7 @@ def generate_cta_events(events: Iterable[ScheduleEvent]) -> list[GeneratedCtaEve
     """Translate explicit CTA events into controller schedule rows."""
     generated: list[GeneratedCtaEvent] = []
     for event in events:
-        if event.event_type != "cta":
+        if event.event_type != "cta" or event.dependent_end:
             continue
         generated.append(
             GeneratedCtaEvent(

@@ -69,7 +69,7 @@ from software.runtime.power_csv_reader import PowerCsvReader
 
 from software.helpers.pacific_time import pacific_filename_timestamp, pacific_timestamp
 from software.runtime import fhr_cycle
-from software.reporting.ge_performance import assess_ge
+from software.reporting.ge_performance import assess_ge, assess_deferred
 from software.station.equipment_metadata import FHR_ELEMENT_RELEASE_FIELD, fhr_release_on_element_cut_out
 from software.station.station_identity import station_results_directory
 
@@ -1142,8 +1142,9 @@ def run_hardware_test(
     ge_requested = automatic_fhr and events[0].fhr_grid_emergency
     if automatic_fhr and not args.enable_water_output:
         raise ValueError("Automatic FHR requires water output to detect valve opening")
-    if ge_requested and args.cta_schedule.resolve() != (args.cta_controller_dir / "schedule.csv").resolve():
-        raise ValueError("FHR GE requires the active controller schedule.csv")
+    deferred = next((e for e in events if e.event_type == "cta" and e.dependent_end), None)
+    if (ge_requested or deferred) and args.cta_schedule.resolve() != (args.cta_controller_dir / "schedule.csv").resolve():
+        raise ValueError("Dynamic FHR commands require the active controller schedule.csv")
     if not args.cta_binary.is_file():
         raise FileNotFoundError(f"CTA controller binary not found: {args.cta_binary}")
     if args.prestart_seconds < 0:
@@ -1211,6 +1212,8 @@ def run_hardware_test(
     outcome = "failed"
     failure_error: str | None = None
 
+    dynamic_rows = []
+    opened_epoch = None
     ge_scheduled = False
     ge_samples = []
     ge_end = None
@@ -1322,7 +1325,8 @@ def run_hardware_test(
 
         draws = [event for event in events if event.event_type == "water_draw"]
         first_cta = min(
-            (event for event in events if event.event_type == "cta" and event.action != "outside_communication"),
+            (event for event in events if event.event_type == "cta"
+             and not event.dependent_end and event.action != "outside_communication"),
             key=lambda event: event.source_row,
             default=None,
         )
@@ -1348,6 +1352,8 @@ def run_hardware_test(
         cta_status = ""
         running_details: dict[str, Any] = {}
 
+        pending_cta = f"{cta_labels[deferred.event_id]} at first Temp Drop" if deferred else ""
+
         def publish_running(water_message: str | None = None, **details: Any) -> None:
             nonlocal water_status
             if water_message is not None:
@@ -1356,12 +1362,15 @@ def run_hardware_test(
             publish_stage(
                 "running", water_status or ("" if cta_status else "Hardware test is running."),
                 cta_status=cta_status,
+                pending_cta=pending_cta,
                 result_directory=str(run_directory),
                 test_start_at=test_start_utc.isoformat(),
                 scheduled_steps=scheduled_steps,
                 **running_details,
             )
 
+        if deferred:
+            logger.record("fhr_cta", "pending", event_id=deferred.event_id, details={"action": deferred.action})
         publish_running()
         dependent_draw_id = (
             max((event for event in draws if event.source_row < test_end.source_row), key=lambda event: event.source_row).event_id
@@ -1432,6 +1441,8 @@ def run_hardware_test(
                 cut_in_event = draws[next_draw_index]
                 next_draw_index += 1
                 cut_in_state, cut_out_state = CUT_IN_STATES_BY_ACTION[first_cta.action]
+                if automatic_fhr:
+                    cut_in_recovery_deadline = time.monotonic() + CUT_IN_RECOVERY_TIMEOUT_SECONDS
                 cut_in_tracker = CutInStateTracker(
                     cut_in_state=cut_in_state,
                     cut_out_state=cut_out_state,
@@ -1474,6 +1485,8 @@ def run_hardware_test(
                 if fhr_release is not None:
                     fhr_release.observe_power(reading.real_power_watts, now)
 
+            if automatic_fhr:
+                sample = fhr_cycle.read_sample(sample_path)
             for update in cta_event_reader.read_new():
                 if update.event == "serial_recording_failed":
                     if recording.record(update.result):
@@ -1488,6 +1501,11 @@ def run_hardware_test(
                         outcome_label = update.outcome_label()
                         cta_status = f"{command_label} {outcome_label}"
                         publish_running()
+                if deferred and update.event_id == deferred.event_id and update.event in {
+                    "command_sent", "command_completed", "command_rejected", "command_exception", "schedule_interrupted"
+                }:
+                    logger.record("fhr_cta", update.result or update.event, event_id=deferred.event_id,
+                                  details={"action": deferred.action, "event": update.event})
                 if ge_requested and update.event_id == fhr_cycle.GE_ID:
                     logger.record("fhr_ge", update.result or update.event, event_id=update.event_id,
                                   details={"event": update.event, "mode": last_mode})
@@ -1553,6 +1571,28 @@ def run_hardware_test(
                 if update.event != "operational_state" or update.operational_state is None:
                     continue
 
+                if automatic_fhr and cut_in_tracker.phase == "waiting_for_initial_cut_out":
+                    # Acknowledged preconditioning plus agreement between OpState
+                    # and a fresh current sample is required before opening or skipping.
+                    now = time.monotonic()
+                    fresh = sample and 0 <= now - sample["at"] <= fhr_cycle.MAX_SAMPLE_GAP
+                    if update.operational_state == cut_in_tracker.cut_in_state:
+                        if fresh and sample["mode"] in {"compressor", "element", "combined"}:
+                            auto_start = sample["at"]
+                            auto_closed = now
+                            cut_in_tracker = None
+                            logger.record("water_draw_skipped", "skipped", event_id=cut_in_event.event_id,
+                                          details={"reason": "already_heating", "mode": sample["mode"],
+                                                   "operational_state": update.operational_state})
+                            publish_running("Already heating. Cut-in draw skipped. Waiting for cut-out.")
+                        else:
+                            publish_running("Waiting for current to confirm heating.")
+                        continue
+                    if update.operational_state == cut_in_tracker.cut_out_state:
+                        if not fresh or sample["mode"] not in fhr_cycle.OFF:
+                            publish_running("Waiting for current to confirm idle before Cut-in.")
+                            continue
+                        cut_in_recovery_deadline = None
                 action = cut_in_tracker.observe(update.operational_state)
                 if action == "start_draw":
                     active_draw = _launch_water_draw(
@@ -1726,15 +1766,25 @@ def run_hardware_test(
                                           details={"stop_temp_f": fhr_previous_cut_off_f})
                         if fhr_hour_deadline is None:
                             fhr_hour_deadline = auto_start + FHR_ONE_HOUR_SECONDS
-                            epoch = datetime.fromisoformat(opened["timestamp_pacific"]).timestamp() + FHR_ONE_HOUR_SECONDS
+                            opened_epoch = datetime.fromisoformat(opened["timestamp_pacific"]).timestamp()
+                            epoch = opened_epoch + FHR_ONE_HOUR_SECONDS
                             logger.record("fhr_one_hour", "clock_started", event_id=active_draw.event_id,
                                           details={"opened": opened["timestamp_pacific"], "deadline_epoch": epoch})
+                            if deferred or ge_requested:
+                                commands = fhr_cycle.first_draw_rows(
+                                    opened_epoch, deferred, epoch if ge_requested else None, template.max_draw_minutes)
+                                fhr_cycle.update_schedule(args.cta_schedule, commands)
+                                dynamic_rows = commands
+                            if deferred:
+                                pending_cta = ""
+                                cta_status = f"{cta_labels[deferred.event_id]} queued"
+                                logger.record("fhr_cta", "queued", event_id=deferred.event_id,
+                                              details={"action": deferred.action, "opened": opened["timestamp_pacific"]})
+                                publish_running()
                             if ge_requested:
                                 ge_scheduled = True
-                                fhr_cycle.schedule_ge(args.cta_schedule, epoch, template.max_draw_minutes)
                                 logger.record("fhr_ge", "scheduled", event_id=fhr_cycle.GE_ID,
                                               details={"epoch": math.ceil(epoch), "minutes": math.ceil(template.max_draw_minutes)})
-                sample = fhr_cycle.read_sample(sample_path)
                 now = time.monotonic()
                 mode = sample["mode"] if sample and 0 <= now - sample["at"] <= fhr_cycle.MAX_SAMPLE_GAP else "unavailable"
                 if (ge_scheduled and sample and sample["at"] >= fhr_hour_deadline - 5
@@ -2088,13 +2138,13 @@ def run_hardware_test(
                 "water_draw_shutdown", "stopped", event_id=active_draw.event_id
             )
 
-        if ge_scheduled:
+        if dynamic_rows:
             try:
-                fhr_cycle.schedule_ge(args.cta_schedule, None, template.max_draw_minutes)
+                fhr_cycle.update_schedule(args.cta_schedule, dynamic_rows, cancel=True)
             except (OSError, ValueError) as error:
-                logger.record("fhr_ge_cleanup", "failed", details={"error": str(error)})
+                logger.record("fhr_schedule_cleanup", "failed", details={"error": str(error)})
                 outcome = "failed"
-                failure_error = f"Check schedule.csv for pending GE: {error}"
+                failure_error = f"Check schedule.csv for pending FHR commands: {error}"
         if controller is not None:
             if controller.process.poll() is None and controller.process.stdin is not None:
                 try:
@@ -2142,6 +2192,11 @@ def run_hardware_test(
             except (OSError, UnicodeError, csv.Error):
                 # A diagnostic read must not change the completed test outcome.
                 pass
+        if deferred and dynamic_rows:
+            report, command_warnings = assess_deferred(run_directory, deferred, opened_epoch)
+            run_warnings.extend(command_warnings)
+            logger.record("fhr_cta_result", "warning" if command_warnings else "observed",
+                          event_id=deferred.event_id, details=report)
         if ge_scheduled and ge_end is not None:
             report, ge_warnings = assess_ge(run_directory, math.ceil(epoch), ge_samples, ge_end)
             run_warnings.extend(ge_warnings)

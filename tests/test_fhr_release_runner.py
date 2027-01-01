@@ -21,7 +21,7 @@ COMPRESSOR_OFF_AT = 9000
 
 class FhrReleaseRunnerTests(unittest.TestCase):
     def simulate(self, power_at, state_at=None, cut_in_first=False, equipment_extra=None,
-                 final=False, draw_seconds=None, cut_offs=None, automatic=False):
+                 final=False, draw_seconds=None, cut_offs=None, automatic=False, deferred=False):
         """Run a schedule with 1 s virtual ticks.
 
         Default: FHR (fixed) -> FHR (TBD) -> TBD end. With ``cut_in_first``:
@@ -56,12 +56,12 @@ class FhrReleaseRunnerTests(unittest.TestCase):
                                     source_row=events[-1].source_row)
                 events = events[:-1] + [fhr_final, replace(events[-1], source_row=fhr_final.source_row + 1)]
             if automatic:
-                events = load_schedule(fixture.with_name("FHR-DOE-1hr.csv"))
+                events = load_schedule(fixture.with_name("FHR-Shed-at-first-draw.csv" if deferred else "FHR-DOE-1hr.csv"))
                 events = [replace(e, fhr_grid_emergency=True) for e in events]
                 samples = runner.fhr_cycle.HeatingSamples()
                 stack.enter_context(patch.object(runner.fhr_cycle, "read_sample",
                     side_effect=lambda path: samples.observe(clock[0], power_at(clock[0]))))
-                self.ge = stack.enter_context(patch.object(runner.fhr_cycle, "schedule_ge"))
+                self.schedule = stack.enter_context(patch.object(runner.fhr_cycle, "update_schedule"))
             args = runner.build_parser().parse_args([])
             args.master_schedule = source
             args.cta_binary = source
@@ -163,8 +163,20 @@ class FhrReleaseRunnerTests(unittest.TestCase):
         self.assertEqual(self.stop_temps, {"water_draw_auto_fhr_final": 105})
         self.assertTrue(any(c.args[:2] == ("run_finished", "completed_with_warnings") for c in calls))
         self.assertTrue(any(c.args[0] == "ge_performance" for c in calls))
-        self.assertEqual(self.ge.call_args_list[0].args[1:], (4602, 30))
-        self.assertIsNone(self.ge.call_args_list[-1].args[1])
+        self.assertEqual(self.schedule.call_args_list[0].args[1], [b"4602,g,30,auto_fhr_ge,,,"])
+        self.assertTrue(self.schedule.call_args_list[-1].kwargs["cancel"])
+
+    def test_heating_precondition_skips_cut_in_then_schedules_shed_and_ge_once(self):
+        launched, calls = self.simulate(lambda t: 2 if t < 200 else 0.25,
+            state_at=lambda t: int(t < 200), cut_in_first=True, automatic=True, deferred=True,
+            draw_seconds={"water_draw_2": 100, "water_draw_auto_fhr_final": 40})
+        self.assertEqual(launched, [("water_draw_2", 500), ("water_draw_auto_fhr_final", 4102)])
+        self.assertEqual(self.skipped(calls), {"water_draw_1": "already_heating"})
+        self.assertEqual(self.schedule.call_count, 2)
+        self.assertEqual(self.schedule.call_args_list[0].args[1],
+                         [b"502,s,0,shed_1,,,", b"4102,g,30,auto_fhr_ge,,,"])
+        self.assertTrue(self.schedule.call_args_list[1].kwargs["cancel"])
+        self.assertTrue(any(c.args[0] == "fhr_cta_result" and c.args[1] == "warning" for c in calls))
 
     def test_automatic_draw_straddling_hour_never_adds_a_final(self):
         launched, _ = self.simulate(lambda t: 2 if 200 <= t < 400 else 0,
