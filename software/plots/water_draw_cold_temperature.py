@@ -1,5 +1,7 @@
 """Plot cold-water temperature, flow, CTA commands and operational states per draw."""
 
+from __future__ import annotations
+
 import argparse
 from pathlib import Path
 

@@ -8,6 +8,20 @@ from software.plots.water_draw_temperature import build_figure, generate, load_d
 
 
 class WaterDrawTemperaturePlotTests(unittest.TestCase):
+    def test_cold_water_plot_entry_point(self):
+        from software.plots.water_draw_cold_temperature import generate as generate_cold
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "water_draw_1.csv").write_text(
+                "event_id,timestamp_pacific,cold_temp_f,flow_gpm,valve_state\n"
+                "water_draw_1,2026-11-16T01:00:00-08:00,58,3,open\n"
+                "water_draw_1,2026-11-16T01:01:00-08:00,59,3,open\n"
+            )
+            output = generate_cold(root)
+            self.assertEqual(output.name, "water_draw_cold_temperature.png")
+            self.assertGreater(output.stat().st_size, 1000)
+
     def write_draw(self, root, number, flow=3):
         event_id = f"water_draw_{number}"
         with (root / f"{event_id}.csv").open("w", newline="") as handle:
