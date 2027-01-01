@@ -13,7 +13,8 @@ import socket
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import IO, Any, Iterator
@@ -67,6 +68,7 @@ from software.runtime.first_cut_out_release import (
 from software.runtime.power_csv_reader import PowerCsvReader
 
 from software.helpers.pacific_time import pacific_filename_timestamp, pacific_timestamp
+from software.runtime import fhr_cycle
 from software.station.equipment_metadata import FHR_ELEMENT_RELEASE_FIELD, fhr_release_on_element_cut_out
 from software.station.station_identity import station_results_directory
 
@@ -1048,6 +1050,7 @@ def _launch_water_draw(
     station_calibration: Path | None = None,
     equipment_configuration: Path | None = None,
     stop_temp_f: float | None = None,
+    credit_after: float | None = None,
 ) -> ManagedProcess:
     output_csv = run_directory / f"{event.event_id}.csv"
     command = [
@@ -1089,9 +1092,11 @@ def _launch_water_draw(
             "--temp-drop-f", str(event.temp_drop_f),
             "--max-run-minutes", str(event.max_draw_minutes),
         ])
-        if event.draw_type == FHR_TEMP_DROP:
-            # DOE FHR: stop 15 F (the Temp Drop value) below this draw's own peak.
-            command.extend(["--stop-rule", "peak"])
+        command.extend(["--stop-rule", "peak"])
+        if stop_temp_f is not None:
+            command.extend(["--credit-cutoff-f", str(stop_temp_f)])
+            if credit_after is not None:
+                command.extend(["--credit-after", str(credit_after)])
     elif getattr(event, "draw_type", "volume") == "cut-in":
         command.extend(["--max-run-minutes", str(event.max_draw_minutes)])
     else:
@@ -1132,6 +1137,12 @@ def run_hardware_test(
 ) -> Path:
     if not sys.platform.startswith("linux"):
         raise RuntimeError("--run-hardware is supported only on the Linux test station")
+    automatic_fhr = any(getattr(event, "fhr_enabled", False) for event in events)
+    ge_requested = automatic_fhr and events[0].fhr_grid_emergency
+    if automatic_fhr and not args.enable_water_output:
+        raise ValueError("Automatic FHR requires water output to detect valve opening")
+    if ge_requested and args.cta_schedule.resolve() != (args.cta_controller_dir / "schedule.csv").resolve():
+        raise ValueError("FHR GE requires the active controller schedule.csv")
     if not args.cta_binary.is_file():
         raise FileNotFoundError(f"CTA controller binary not found: {args.cta_binary}")
     if args.prestart_seconds < 0:
@@ -1199,6 +1210,9 @@ def run_hardware_test(
     outcome = "failed"
     failure_error: str | None = None
 
+    ge_scheduled = False
+    sample_dir = tempfile.TemporaryDirectory() if automatic_fhr else None
+    sample_path = Path(sample_dir.name) / "power.json" if sample_dir else None
     outside_comm_mode = controller_outside_comm_mode(events, args.disable_outside_communication_heartbeat)
     try:
         logger.record(
@@ -1223,6 +1237,7 @@ def run_hardware_test(
                 str(power_csv),
                 "--heartbeat-seconds",
                 "60",
+                *(["--live-sample", str(sample_path)] if sample_path else []),
             ],
             log_path=run_directory / "power_monitor.log",
             cwd=CONFORMANCE_REPOSITORY,
@@ -1365,6 +1380,18 @@ def run_hardware_test(
         fhr_final = next((draw for draw in draws if draw.draw_type == FHR_FINAL), None)
         fhr_hour_deadline: float | None = None
         fhr_hour_reached = False
+        template = draws[-1] if automatic_fhr else None
+        if automatic_fhr:
+            if ge_requested:
+                cta_labels[fhr_cycle.GE_ID] = "FHR Grid Emergency"
+            auto_closed = None
+            auto_start = None
+            auto_open_pending = False
+            auto_count = 0
+            auto_final = False
+            last_mode = None
+            last_countdown = last_due = None
+            ge_wait_until = None
         fhr_previous_cut_off_f: float | None = None
         power_reader = PowerCsvReader(power_csv)
         latest_power_watts: float | None = None
@@ -1457,6 +1484,9 @@ def run_hardware_test(
                         outcome_label = update.outcome_label()
                         cta_status = f"{command_label} {outcome_label}"
                         publish_running()
+                if ge_requested and update.event_id == fhr_cycle.GE_ID:
+                    logger.record("fhr_ge", update.result or update.event, event_id=update.event_id,
+                                  details={"event": update.event, "mode": last_mode})
                 if update.event == "command_completed" and update.event_id:
                     cta_command_results[update.event_id] = update.result
                 elif update.event in {"command_exception", "command_rejected"} and update.event_id:
@@ -1529,6 +1559,8 @@ def run_hardware_test(
                         station_calibration=archived_station_calibration,
                         equipment_configuration=equipment_configuration,
                     )
+                    if automatic_fhr:
+                        auto_start = time.monotonic()
                     cut_in_deadline = (
                         time.monotonic() + cut_in_event.max_draw_minutes * 60.0
                     )
@@ -1598,6 +1630,10 @@ def run_hardware_test(
                         cut_in_phase="recovery",
                         recovery_deadline_at=recovery_deadline_at,
                     )
+                    if automatic_fhr:
+                        # CTA controls preconditioning. Recovery uses only live RMS current.
+                        cut_in_tracker = None
+                        auto_closed = time.monotonic()
                     # Do not let a cut-out row already buffered before valve
                     # closure complete the recovery phase.
                     break
@@ -1673,6 +1709,45 @@ def run_hardware_test(
                     "within 12 hours"
                 )
 
+            if automatic_fhr:
+                if auto_open_pending:
+                    opened = fhr_cycle.valve_open(run_directory, active_draw.event_id)
+                    if opened:
+                        auto_open_pending = False
+                        auto_start = opened["monotonic"]
+                        if fhr_hour_deadline is not None and auto_start >= fhr_hour_deadline and not auto_final:
+                            # Startup latency put this opening on the far side of the deadline.
+                            auto_final = True
+                            logger.record("fhr_final_draw", "opened_at_deadline", event_id=active_draw.event_id,
+                                          details={"stop_temp_f": fhr_previous_cut_off_f})
+                        if fhr_hour_deadline is None:
+                            fhr_hour_deadline = auto_start + FHR_ONE_HOUR_SECONDS
+                            epoch = datetime.fromisoformat(opened["timestamp_pacific"]).timestamp() + FHR_ONE_HOUR_SECONDS
+                            logger.record("fhr_one_hour", "clock_started", event_id=active_draw.event_id,
+                                          details={"opened": opened["timestamp_pacific"], "deadline_epoch": epoch})
+                            if ge_requested:
+                                ge_scheduled = True
+                                fhr_cycle.schedule_ge(args.cta_schedule, epoch, template.max_draw_minutes)
+                                logger.record("fhr_ge", "scheduled", event_id=fhr_cycle.GE_ID,
+                                              details={"epoch": math.ceil(epoch), "minutes": math.ceil(template.max_draw_minutes)})
+                sample = fhr_cycle.read_sample(sample_path)
+                now = time.monotonic()
+                mode = sample["mode"] if sample and 0 <= now - sample["at"] <= fhr_cycle.MAX_SAMPLE_GAP else "unavailable"
+                if mode != last_mode:
+                    logger.record("fhr_heating", mode, details={"current_rms": sample["current"] if sample else None})
+                    last_mode = mode
+                if fhr_hour_deadline is not None and now >= fhr_hour_deadline and not fhr_hour_reached:
+                    fhr_hour_reached = True
+                    logger.record("fhr_one_hour", "reached", details={"mode": mode})
+                if ge_wait_until is not None:
+                    if fhr_cycle.GE_ID in cta_command_results or now >= ge_wait_until:
+                        logger.record("fhr_ge", cta_command_results.get(fhr_cycle.GE_ID, "unconfirmed"),
+                                      event_id=fhr_cycle.GE_ID, details={"mode": mode})
+                        outcome = "completed"
+                        break
+                    time.sleep(0.2)
+                    continue
+
             if active_draw is not None and active_draw.process.poll() is not None:
                 return_code = active_draw.process.returncode
                 completed_draw_id = active_draw.event_id
@@ -1696,6 +1771,24 @@ def run_hardware_test(
                         )
                     raise RuntimeError(f"water draw failed with code {return_code}")
                 completed_event = next(draw for draw in draws if draw.event_id == completed_draw_id)
+                if automatic_fhr and completed_event.draw_type == "temp drop":
+                    record = read_draw_stop_record(run_directory, completed_draw_id)
+                    if auto_open_pending or not record or "monotonic" not in record:
+                        raise RuntimeError("Missing FHR valve timing record")
+                    auto_closed = record["monotonic"]
+                    fhr_previous_cut_off_f = draw_cut_off_temperature_f(run_directory, completed_draw_id)
+                    if fhr_previous_cut_off_f is None:
+                        raise RuntimeError("Missing FHR cutoff temperature")
+                    logger.record("fhr_final_draw" if auto_final else "fhr_cut_off_recorded", "completed",
+                                  event_id=completed_draw_id, details=record)
+                    if auto_final or auto_closed >= fhr_hour_deadline:
+                        logger.record("dependent_test_end", "triggered", details={"reason": "fhr_one_hour_end"})
+                        if ge_requested:
+                            ge_wait_until = time.monotonic() + 15
+                            continue
+                        outcome = "completed"
+                        break
+                    publish_running("Waiting for both heat sources to stop or the one-hour deadline.")
                 if fhr_final is not None and completed_event.draw_type == FHR_TEMP_DROP:
                     fhr_previous_cut_off_f = draw_cut_off_temperature_f(run_directory, completed_draw_id)
                     logger.record("fhr_cut_off_recorded", "ok" if fhr_previous_cut_off_f is not None else "missing",
@@ -1720,7 +1813,10 @@ def run_hardware_test(
                     next_draw_index < len(draws) and draws[next_draw_index].dependent_end
                 )
                 next_draw = draws[next_draw_index] if next_draw_index < len(draws) else None
-                if (
+                if automatic_fhr:
+                    # Dynamic draws are released below, independently of CTA recovery.
+                    recovery = None
+                elif (
                     next_draw is not None
                     and next_draw.draw_type == FHR_TEMP_DROP
                     and next_draw.dependent_end
@@ -1814,7 +1910,7 @@ def run_hardware_test(
                     released_draw_ids.add(fhr_draw_id)
                     fhr_release = None
 
-            if fhr_hour_deadline is not None and not fhr_hour_reached and time.monotonic() >= fhr_hour_deadline:
+            if not automatic_fhr and fhr_hour_deadline is not None and not fhr_hour_reached and time.monotonic() >= fhr_hour_deadline:
                 fhr_hour_reached = True
                 if active_draw is not None:
                     # The running draw ends normally and then ends the test.
@@ -1841,6 +1937,38 @@ def run_hardware_test(
                                   details={"stop_temp_f": fhr_previous_cut_off_f})
                     logger.record("draw_release", "released", event_id=fhr_final.event_id,
                                   details={"trigger": "fhr_one_hour", "stop_temp_f": fhr_previous_cut_off_f})
+
+            if automatic_fhr and auto_closed is not None and active_draw is None:
+                now = time.monotonic()
+                first = fhr_hour_deadline is None
+                due = fhr_cycle.release_time(sample, now, auto_start, auto_closed, first)
+                auto_final = not first and now >= fhr_hour_deadline
+                countdown = None if due is None else math.ceil(max(0, due - now))
+                if countdown != last_countdown:
+                    last_countdown = countdown
+                    if countdown is None or last_due != due:
+                        logger.record("fhr_countdown", "reset" if due is None else "waiting",
+                                      details={"remaining": countdown})
+                    last_due = due
+                    publish_running("Waiting for heating to stop." if due is None else
+                                    f"Both heat sources off. Next draw in {countdown} s.")
+                if auto_final or (due is not None and now >= due and sample["at"] >= due):
+                    auto_count += 1
+                    if not first:
+                        event_id = "water_draw_auto_fhr_final" if auto_final else f"water_draw_auto_fhr_{auto_count}"
+                        draws.append(replace(template, event_id=event_id))
+                        draw_labels[event_id] = "FHR final draw" if auto_final else f"Temp Drop {auto_count}"
+                    event_id = draws[next_draw_index].event_id
+                    released_draw_ids.add(event_id)
+                    logger.record("draw_release", "released", event_id=event_id,
+                                  details={"trigger": "fhr_one_hour" if auto_final else
+                                           "cut_out_plus_5_min" if first else "both_heat_sources_off"})
+                    cut_in_event = None
+                    cut_in_recovery_deadline = None
+                    auto_closed = None
+                    last_countdown = None
+                    auto_open_pending = True
+                    publish_running(draw_labels[event_id], cut_in_phase=None, recovery_deadline_at=None)
 
             if not test_end.dependent_end and elapsed >= test_end.offset_seconds:
                 if active_draw is not None:
@@ -1874,6 +2002,11 @@ def run_hardware_test(
                         details={"reason": "previous_draw_still_active"},
                     )
                     raise RuntimeError("scheduled water draws overlapped at runtime")
+                is_final = event.draw_type == FHR_FINAL or (automatic_fhr and auto_final)
+                cutoff_args = {"stop_temp_f": fhr_previous_cut_off_f} if is_final else {}
+                launch_args = cutoff_args
+                if automatic_fhr and not is_final and fhr_hour_deadline is not None:
+                    launch_args = {"stop_temp_f": fhr_previous_cut_off_f, "credit_after": fhr_hour_deadline}
                 active_draw = _launch_water_draw(
                     event,
                     run_directory,
@@ -1881,7 +2014,7 @@ def run_hardware_test(
                     sensor_configuration=archived_sensor_configuration,
                     station_calibration=archived_station_calibration,
                     equipment_configuration=equipment_configuration,
-                    **({"stop_temp_f": fhr_previous_cut_off_f} if event.draw_type == FHR_FINAL else {}),
+                    **launch_args,
                 )
                 logger.record(
                     "water_draw_started",
@@ -1889,10 +2022,11 @@ def run_hardware_test(
                     event_id=event.event_id,
                     details={
                         "pid": active_draw.process.pid,
-                        "draw_type": event.draw_type,
+                        "draw_type": FHR_FINAL if is_final else event.draw_type,
+                        "credit_only": automatic_fhr and is_final,
                         "target_volume_gal": event.target_volume_gal,
                         "temp_drop_f": event.temp_drop_f,
-                        **({"stop_temp_f": fhr_previous_cut_off_f} if event.draw_type == FHR_FINAL else {}),
+                        **cutoff_args,
                     },
                 )
                 if fhr_final is not None and fhr_hour_deadline is None and event.draw_type == FHR_TEMP_DROP:
@@ -1948,6 +2082,13 @@ def run_hardware_test(
                 "water_draw_shutdown", "stopped", event_id=active_draw.event_id
             )
 
+        if ge_scheduled:
+            try:
+                fhr_cycle.schedule_ge(args.cta_schedule, None, template.max_draw_minutes)
+            except (OSError, ValueError) as error:
+                logger.record("fhr_ge_cleanup", "failed", details={"error": str(error)})
+                outcome = "failed"
+                failure_error = f"Check schedule.csv for pending GE: {error}"
         if controller is not None:
             if controller.process.poll() is None and controller.process.stdin is not None:
                 try:
@@ -1982,6 +2123,8 @@ def run_hardware_test(
             )
             logger.record("power_monitor_shutdown", "stopped")
 
+        if sample_dir:
+            sample_dir.cleanup()
         logger.record("run_finished", outcome)
         logger.close()
         # The recorder can fail while draining the last frames at shutdown.

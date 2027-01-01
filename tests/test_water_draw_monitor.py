@@ -108,7 +108,7 @@ class WaterDrawTests(unittest.TestCase):
         temperatures = [100.0, 125.0] + [100.0] * 27 + [118.0] * 10 + [109.0] * 20 + [103.0] * 20
         result, drawing, stopped = self.run_peak_draw(temperatures)
         self.assertEqual(result, EXIT_SUCCESS)
-        self.assertEqual(len(drawing), len(temperatures))
+        self.assertEqual(len(drawing), len(temperatures) - 19)
         self.assertEqual(stopped["stop_reason"], "temperature_threshold_reached")
         self.assertEqual(stopped["peak_hot_temp_f"], 118.0)
         self.assertEqual(stopped["stop_temp_f"], 103.0)
@@ -120,7 +120,22 @@ class WaterDrawTests(unittest.TestCase):
         self.assertEqual(result, EXIT_SUCCESS)
         self.assertEqual(stopped["stop_reason"], "temperature_threshold_reached")
         self.assertEqual(stopped["stop_temp_f"], 93.0)
-        self.assertEqual(len(drawing), len(temperatures))
+        self.assertEqual(len(drawing), len(temperatures) - 19)
+
+    def test_peak_interval_and_final_credit_do_not_set_the_stop_temperature(self):
+        arguments = ("--stop-rule", "peak", "--temp-set-f", "125", "--temp-drop-f", "15")
+        # The 140 F reading between 15 and 20 s does not alter the reference.
+        temperatures = [110.0] * 30 + [140.0] + [110.0] * 8 + [120.0] * 10 + [105.0] * 16
+        result, drawing, stopped = self.run_peak_draw(temperatures, arguments + ("--credit-cutoff-f", "145"))
+        self.assertEqual(result, EXIT_SUCCESS)
+        self.assertEqual(len(drawing), 60)
+        self.assertEqual(stopped["stop_temp_f"], 105.0)
+        self.assertFalse(stopped["exceeded_cutoff_in_min_run"])
+        # Crossing the previous threshold cannot stop the draw above its own cutoff.
+        temperatures = [120.0] * 40 + [109.0] * 30 + [105.0]
+        _, drawing, stopped = self.run_peak_draw(temperatures, arguments + ("--credit-cutoff-f", "110"))
+        self.assertEqual(len(drawing), 71)
+        self.assertTrue(stopped["exceeded_cutoff_in_min_run"])
 
     CUTOFF_ARGUMENTS = ("--stop-rule", "cutoff", "--stop-temp-f", "103.5")
 

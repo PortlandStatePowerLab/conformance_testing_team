@@ -451,7 +451,7 @@ def normalize_schedule_name(value: str) -> str:
     return f"{name}.csv"
 
 
-GUI_SCHEDULE_COLUMNS = DRAW_EXTENDED_SCHEDULE_COLUMNS + ("automatic_outside_communication",)
+GUI_SCHEDULE_COLUMNS = DRAW_EXTENDED_SCHEDULE_COLUMNS + ("automatic_outside_communication", "fhr_enabled", "fhr_grid_emergency")
 
 
 def _canonical_rows(value: Any) -> list[dict[str, str]]:

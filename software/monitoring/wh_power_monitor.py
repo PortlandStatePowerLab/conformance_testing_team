@@ -18,6 +18,7 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from software.runtime.fhr_cycle import HeatingSamples
 from software.helpers.pacific_time import (
     PACIFIC_TIMEZONE,
     pacific_filename_timestamp,
@@ -128,6 +129,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=output_directory / "calibration",
     )
+    parser.add_argument("--live-sample", type=Path)
     parser.add_argument(
         "--duration-seconds",
         type=finite_positive,
@@ -259,6 +261,7 @@ def run_monitor(args: argparse.Namespace, stop_event: threading.Event) -> int:
             flush=True,
         )
 
+        heating = HeatingSamples()
         while not stop_event.is_set():
             now_monotonic = time.monotonic()
             elapsed = now_monotonic - start_monotonic
@@ -296,6 +299,12 @@ def run_monitor(args: argparse.Namespace, stop_event: threading.Event) -> int:
                 ):
                     reasons.append("heartbeat")
 
+            if args.live_sample:
+                current = measurement.get("current_rms") if measurement is not None else None
+                sample = heating.observe(time.monotonic(), current)
+                pending = args.live_sample.with_suffix(".tmp")
+                pending.write_text(json.dumps(sample), encoding="utf-8")
+                pending.replace(args.live_sample)
             if reasons:
                 writer.writerow(
                     _measurement_row(

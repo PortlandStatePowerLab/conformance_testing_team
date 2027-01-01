@@ -20,6 +20,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from software.cta.cta_operational_states import operational_state_name
+from software.runtime.heating import heating_mode
 from software.reporting.fhr_release_check import early_outlet_peak_f
 from software.runtime.draw_stop_record import read_draw_stop_record
 from software.runtime.first_cut_out_release import ELEMENT_ON_WATTS
@@ -116,6 +117,8 @@ class RunData:
         self.cta: dict[str, Any] = {"commands": 0, "link_naks": 0, "last_command": None,
                                     "last_outside_communication": None}
         self._energy_wh = 0.0
+        self._current_mode = None
+        self.fhr = {}
         self._last_power: tuple[float, float] | None = None
         self._tails = {
             name: CsvTail(self.directory / name)
@@ -163,6 +166,21 @@ class RunData:
         except json.JSONDecodeError:
             details = {}
         event_id = (row.get("event_id") or "").strip()
+        if kind == "fhr_final_draw" and row.get("status") == "opened_at_deadline":
+            self._draw(event_id).update(draw_type="fhr final", credit_only=True,
+                                        cut_off_f=details.get("stop_temp_f"),
+                                        release={"t": t, "trigger": "fhr_one_hour"})
+        if kind == "fhr_heating":
+            self.fhr["mode"] = row.get("status")
+        elif kind == "fhr_countdown":
+            remaining = details.get("remaining")
+            self.fhr["release_at"] = None if remaining is None else t + remaining
+        elif kind == "draw_release" and self.fhr:
+            self.fhr["release_at"] = None
+        elif kind == "fhr_one_hour" and details.get("deadline_epoch"):
+            self.fhr["deadline"] = details["deadline_epoch"]
+        elif kind == "fhr_ge":
+            self.fhr["ge"] = row.get("status")
         if kind == "test_started":
             self.test_start = t
         elif kind in {"run_finished", "run_interrupted"}:
@@ -173,7 +191,7 @@ class RunData:
                 draw.update(start=t, draw_type=details.get("draw_type") or draw["draw_type"],
                             temp_drop_f=details.get("temp_drop_f"),
                             target_volume_gal=details.get("target_volume_gal"),
-                            cut_off_f=details.get("stop_temp_f"))
+                            credit_only=details.get("credit_only", False), cut_off_f=details.get("stop_temp_f"))
             elif kind == "water_draw_completed":
                 draw.update(end=t, result=(row.get("status") or "").strip())
             elif kind == "draw_release":
@@ -202,6 +220,9 @@ class RunData:
         if t is None:
             return
         watts = _number(row.get("real_power")) if (row.get("status") or "").strip().lower() == "ok" else None
+        current = _number(row.get("current_rms"))
+        if watts is not None:
+            self._current_mode = heating_mode(current, self._current_mode) if current is not None else None
         self.series["power_w"].append([t, watts])
         if self._last_power is not None and self.test_start is not None:
             previous_t, previous_w = self._last_power
@@ -275,7 +296,9 @@ class RunData:
         elapsed = _number(row.get("draw_elapsed_seconds"))
         if elapsed is not None and elapsed >= DOE_SAMPLE_START_SECONDS:
             if hot is not None:
-                draw["t_max_f"] = hot if draw["t_max_f"] is None else max(draw["t_max_f"], hot)
+                if elapsed >= draw.get("_next_peak", DOE_SAMPLE_START_SECONDS):
+                    draw["_next_peak"] = 5 * (1 + int(elapsed // 5))
+                    draw["t_max_f"] = hot if draw["t_max_f"] is None else max(draw["t_max_f"], hot)
                 draw["t_min_f"] = hot  # the reading when the draw ends
                 draw["_hot_sum"] += hot
                 draw["_hot_count"] += 1
@@ -324,6 +347,7 @@ class RunData:
         )
         return {
             "run_name": self.directory.name,
+            "fhr": dict(self.fhr),
             "test_start": self.test_start,
             "last_data": last_data,
             "elapsed_seconds": elapsed,
@@ -332,7 +356,7 @@ class RunData:
                 "operational_state": None if state is None else {
                     "t": state[0], "code": state[1], "name": operational_state_name(state[1])},
                 "power": None if power is None else {
-                    "t": power[0], "watts": power[1], "source": _heat_source(power[1])},
+                    "t": power[0], "watts": power[1], "source": self.fhr.get("mode") or self._current_mode or _heat_source(power[1])},
                 "energy_take_wh": None if energy is None else {"t": energy[0], "wh": energy[1]},
                 "energy_used_kwh": round(self._energy_wh / 1000.0, 3),
             },
@@ -350,11 +374,14 @@ class RunData:
             "last_hot_f", "last_flow_gpm", "stop_reason", "release", "temp_drop_f", "target_volume_gal")}
         summary["duration_seconds"] = None if start is None or end is None else end - start
         summary["t_max_f"] = draw["t_max_f"]
+        summary["credit_only"] = draw.get("credit_only", False)
+        summary["peak_cutoff"] = (draw["t_max_f"] - draw["temp_drop_f"]
+                                  if draw["t_max_f"] is not None and draw["temp_drop_f"] else None)
         summary["t_min_f"] = draw["t_min_f"]
         summary["t_del_f"] = draw["_hot_sum"] / draw["_hot_count"] if draw["_hot_count"] else None
         summary["inlet_avg_f"] = draw["_inlet_sum"] / draw["_inlet_count"] if draw["_inlet_count"] else None
         if draw["draw_type"] == "fhr final":
-            # DOE FHR final draw: stops at the previous draw's cut-off; no credit
+            # The previous draw's cutoff is used for credit. No credit
             # unless the outlet exceeded it within the first 30 s.
             summary["cut_off_f"] = draw["cut_off_f"]
             record = read_draw_stop_record(self.directory, draw["event_id"]) if draw["end"] is not None else None

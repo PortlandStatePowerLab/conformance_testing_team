@@ -204,6 +204,23 @@ class RunDataTests(unittest.TestCase):
                 self.assertIs(draw["final_credit"], credit)
                 self.assertEqual(draw["release"]["trigger"], "fhr_one_hour")
 
+    def test_live_automatic_fhr_status_and_cutoff(self):
+        write(self.run / "orchestrator_events.csv", ORCHESTRATOR_COLUMNS, [
+            dict(timestamp_pacific=ts(1), event="fhr_heating", status="fan"),
+            dict(timestamp_pacific=ts(1), event="fhr_countdown", status="waiting", details='{"remaining":300}'),
+            dict(timestamp_pacific=ts(6), event="draw_release", event_id="water_draw_2", status="released"),
+            dict(timestamp_pacific=ts(6), event="water_draw_started", event_id="water_draw_2", status="started",
+                 details='{"draw_type":"temp drop","temp_drop_f":15}'),
+            dict(timestamp_pacific=ts(6), event="fhr_ge", status="scheduled"),
+        ])
+        write(self.run / "water_draw_2.csv", WATER_COLUMNS, [
+            dict(event_id="water_draw_2", timestamp_pacific=ts(6, second), draw_elapsed_seconds=str(second),
+                 status="drawing", hot_temp_f=hot) for second, hot in [(15, 120), (16, 130), (20, 121)]
+        ])
+        stats = load_run(self.run).statistics()
+        self.assertEqual(stats["fhr"], {"mode": "fan", "release_at": None, "ge": "scheduled"})
+        self.assertEqual(stats["active_draw"]["peak_cutoff"], 106)
+
     def test_empty_directory_is_not_an_error(self):
         stats = load_run(self.run).statistics()
         self.assertIsNone(stats["elapsed_seconds"])

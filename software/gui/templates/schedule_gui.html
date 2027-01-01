@@ -165,6 +165,9 @@
         <div><h2>Water Draws</h2><span class="muted">Scheduled valve events with an estimated duration.</span></div>
         <button id="add-water" type="button">Add water draw</button>
       </div>
+      <label class="checkbox-label"><input type="checkbox" id="fhr-enabled"> First Hour Rating (FHR)</label>
+      <label class="checkbox-label"><input type="checkbox" id="fhr-ge" disabled> Experimental Grid Emergency at one hour</label>
+      <div id="fhr-help" hidden>Use TBD Cut-in, TBD Temp Drop and TBD Test End. Wait 5 minutes after heating stops, then repeat automatically for one hour. Experimental final draw uses its own peak after a 30 s minimum. The previous cutoff determines credit only. GE requests heating suppression for the rounded-up Max draw time. It does not disconnect power.</div>
       <div class="scroll">
         <table>
           <thead><tr><th>Enabled</th><th>Start Time</th><th>Phase</th><th>Draw Type</th><th>Target (gal)</th><th>Expected flow (GPM)</th><th>Estimated duration</th><th>Temp Set (°F)</th><th>Temp Drop (°F)</th><th>Max time (min)</th><th>Stop Temp (°F)</th><th>Notes</th><th></th></tr></thead>
@@ -350,7 +353,7 @@ function addWater(source = {}) {
   cell(row, selectControl(phases, phases.includes(source.phase) ? source.phase : "event"), "phase");
   const normalizedDrawType = (source.draw_type || "volume").toLowerCase();
   const selectedDrawType = normalizedDrawType === "cut-in" ? "Cut-in" : normalizedDrawType === "temp drop" ? "Temp Drop" : normalizedDrawType === "fhr temp drop" ? "FHR Temp Drop" : normalizedDrawType === "fhr final" ? "FHR Final" : "Volume";
-  const drawType = cell(row, selectControl(["Volume", "Cut-in", "Temp Drop", "FHR Temp Drop", "FHR Final"], selectedDrawType), "draw_type");
+  const drawType = cell(row, selectControl([...new Set(["Volume", "Cut-in", "Temp Drop", selectedDrawType])], selectedDrawType), "draw_type");
   cell(row, inputControl(source.target_volume_gal || "", {type:"number", min:"0.000001", step:"any"}), "target_volume_gal");
   cell(row, inputControl(source.expected_flow_gpm || "", {type:"number", min:"0.000001", step:"any"}), "expected_flow_gpm");
   const estimate = document.createElement("span"); cell(row, estimate, "estimate");
@@ -388,7 +391,10 @@ function scheduleRows() {
     rows.push({...blankCanonicalRow(), enabled:rowValue(row,"enabled"), time_after_start:rowValue(row,"time_after_start"), phase:rowValue(row,"phase"), draw_type:rowValue(row,"draw_type"), event_type:"water_draw", action:"water_draw", target_volume_gal:rowValue(row,"target_volume_gal"), expected_flow_gpm:rowValue(row,"expected_flow_gpm"), temp_drop_f:rowValue(row,"temp_drop_f"), max_draw_minutes:rowValue(row,"max_draw_minutes"), notes:rowValue(row,"notes")});
   }
   rows.push({...blankCanonicalRow(), enabled:"TRUE", time_after_start:document.querySelector("#end-time").value, phase:document.querySelector("#end-phase").value, event_type:"test", action:"end", notes:document.querySelector("#end-notes").value});
-  return rows.map(row => ({...row, automatic_outside_communication:document.querySelector("#automatic-outside-communication").checked ? "TRUE" : "FALSE"}));
+  return rows.map(row => ({...row,
+    fhr_enabled: document.querySelector("#fhr-enabled").checked ? "TRUE" : "FALSE",
+    fhr_grid_emergency: document.querySelector("#fhr-ge").checked ? "TRUE" : "FALSE",
+    automatic_outside_communication:document.querySelector("#automatic-outside-communication").checked ? "TRUE" : "FALSE"}));
 }
 
 function draftSignature() {
@@ -451,6 +457,7 @@ function updateView() {
     startControl.readOnly = requiresTbd;
     startControl.title = !requiresTbd ? "Time from test start"
       : isFhrFinal ? "Starts one hour after the first FHR Temp Drop draw starts, unless a draw is then running"
+      : isTempDrop && document.querySelector("#fhr-enabled").checked ? "Starts after 5 continuous minutes without heating, then repeats at cut-out"
       : isFhrTempDrop ? "Starts at the first heater cut-out (element or compressor) after the preceding draw"
       : "Starts after the preceding draw's heating recovery";
     if (requiresTbd) startControl.value = "TBD";
@@ -480,7 +487,7 @@ function updateView() {
     if (isFhrFinal) {
       stopTempInput.type = "text";
       stopTempInput.value = "previous cut-off";
-    } else if (isFhrTempDrop) {
+    } else if (isTempDrop) {
       // DOE FHR: each draw stops at its own peak outlet temperature minus the drop.
       stopTempInput.type = "text";
       stopTempInput.value = drop > 0 ? `peak − ${drop}` : "";
@@ -556,6 +563,9 @@ async function refreshSchedules(selected = "") {
 }
 
 function loadRows(rows) {
+  document.querySelector("#fhr-enabled").checked = rows.some(row => row.fhr_enabled?.toUpperCase() === "TRUE");
+  document.querySelector("#fhr-ge").checked = rows.some(row => row.fhr_grid_emergency?.toUpperCase() === "TRUE");
+  updateFhrOptions();
   document.querySelector("#automatic-outside-communication").checked = !rows.some(row => String(row.automatic_outside_communication).toUpperCase() === "FALSE");
   ctaBody.replaceChildren();
   waterBody.replaceChildren();
@@ -573,6 +583,15 @@ function loadRows(rows) {
   updateView();
 }
 
+function updateFhrOptions() {
+  const enabled = document.querySelector("#fhr-enabled").checked;
+  const ge = document.querySelector("#fhr-ge");
+  ge.disabled = !enabled;
+  if (!enabled) ge.checked = false;
+  document.querySelector("#fhr-help").hidden = !enabled;
+}
+document.querySelector("#fhr-enabled").onchange = () => { updateFhrOptions(); updateView(); };
+document.querySelector("#fhr-ge").onchange = updateView;
 document.querySelector("#automatic-outside-communication").onchange = function () {
   const rows = scheduleRows().filter(row => row.event_type === "cta");
   if (this.checked && rows.some(row => row.action === "outside_communication")) {

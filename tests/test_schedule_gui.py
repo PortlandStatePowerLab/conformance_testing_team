@@ -265,8 +265,8 @@ class ScheduleGuiTests(unittest.TestCase):
             destination, summary = save_schedule(Path(directory), "fhr_final_gui_test", rows)
             draws = [event for event in load_schedule(destination) if event.event_type == "water_draw"]
             saved_types = [row["draw_type"] for row in load_schedule_rows(destination) if row["draw_type"]]
-        self.assertEqual(saved_types[-1], "FHR Final")
-        self.assertEqual(draws[-1].draw_type, "fhr final")
+        self.assertEqual(saved_types, ["Cut-in", "Temp Drop"])
+        self.assertTrue(all(draw.fhr_enabled and not draw.fhr_grid_emergency for draw in draws))
         self.assertTrue(summary["dependent_end"])
 
     def test_save_is_canonical_and_loadable_by_existing_parser(self):

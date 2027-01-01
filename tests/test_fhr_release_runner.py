@@ -21,7 +21,7 @@ COMPRESSOR_OFF_AT = 9000
 
 class FhrReleaseRunnerTests(unittest.TestCase):
     def simulate(self, power_at, state_at=None, cut_in_first=False, equipment_extra=None,
-                 final=False, draw_seconds=None, cut_offs=None):
+                 final=False, draw_seconds=None, cut_offs=None, automatic=False):
         """Run a schedule with 1 s virtual ticks.
 
         Default: FHR (fixed) -> FHR (TBD) -> TBD end. With ``cut_in_first``:
@@ -55,13 +55,21 @@ class FhrReleaseRunnerTests(unittest.TestCase):
                                     temp_drop_f=None, max_draw_minutes=10.0, offset_seconds=60000,
                                     source_row=events[-1].source_row)
                 events = events[:-1] + [fhr_final, replace(events[-1], source_row=fhr_final.source_row + 1)]
+            if automatic:
+                events = load_schedule(fixture.with_name("FHR-DOE-1hr.csv"))
+                events = [replace(e, fhr_grid_emergency=True) for e in events]
+                samples = runner.fhr_cycle.HeatingSamples()
+                stack.enter_context(patch.object(runner.fhr_cycle, "read_sample",
+                    side_effect=lambda path: samples.observe(clock[0], power_at(clock[0]))))
+                self.ge = stack.enter_context(patch.object(runner.fhr_cycle, "schedule_ge"))
             args = runner.build_parser().parse_args([])
             args.master_schedule = source
             args.cta_binary = source
-            args.cta_schedule = root / "generated.csv"
+            args.cta_schedule = root / "schedule.csv"
             args.cta_controller_dir = root
             args.sensor_configuration = None
             args.no_publish_results = True
+            args.enable_water_output = automatic
             clock = [0.0]
             launched = []
             stop_temps = {}
@@ -86,12 +94,18 @@ class FhrReleaseRunnerTests(unittest.TestCase):
 
             def launch(event, *unused, **kwargs):
                 launched.append((event.event_id, clock[0]))
-                if "stop_temp_f" in kwargs:
+                if "stop_temp_f" in kwargs and "credit_after" not in kwargs:
                     stop_temps[event.event_id] = kwargs["stop_temp_f"]
                 (root / f"{event.event_id}.log").write_text("WATER_DRAW_READY {}\nWATER_DRAW_STOPPED " + json.dumps(
                     {"stop_temp_f": (cut_offs or {}).get(event.event_id), "volume_gal": 40.0}) + "\n")
                 managed = Mock(event_id=event.event_id)
                 ends_at = clock[0] + (draw_seconds or {}).get(event.event_id, 0)
+                if automatic:
+                    opened = clock[0] + 2
+                    timestamp = datetime.fromtimestamp(opened, timezone.utc).isoformat()
+                    (root / f"{event.event_id}.log").write_text(
+                        "WATER_DRAW_VALVE_OPEN " + json.dumps(dict(monotonic=opened, timestamp_pacific=timestamp))
+                        + "\nWATER_DRAW_STOPPED " + json.dumps(dict(monotonic=ends_at, stop_temp_f=105)) + "\n")
                 # A Cut-in draw keeps running until the runner stops it at cut-in.
                 managed.process.poll.side_effect = lambda: None if event.draw_type == "cut-in" or clock[0] < ends_at else 0
                 managed.process.returncode = 0
@@ -132,6 +146,29 @@ class FhrReleaseRunnerTests(unittest.TestCase):
     @staticmethod
     def release_details(calls):
         return [call.kwargs["details"] for call in calls if call.args[:2] == ("draw_release", "released")]
+
+    def test_automatic_reset_repeat_and_ge_from_valve_open(self):
+        def current(t):
+            if 200 <= t < 400 or 600 <= t < 700 or 1050 <= t < 1300:
+                return 18
+            if 1300 <= t < 1500 or 1700 <= t < 2000:
+                return 2
+            return 0.25
+
+        launched, calls = self.simulate(current, state_at=lambda t: int(t >= 200),
+            cut_in_first=True, automatic=True, draw_seconds={"water_draw_2": 100, "water_draw_auto_fhr_2": 100,
+                                                          "water_draw_auto_fhr_3": 100, "water_draw_auto_fhr_final": 40})
+        self.assertEqual(launched[1:], [("water_draw_2", 1000), ("water_draw_auto_fhr_2", 1505),
+                                       ("water_draw_auto_fhr_3", 2000), ("water_draw_auto_fhr_final", 4602)])
+        self.assertEqual(self.stop_temps, {"water_draw_auto_fhr_final": 105})
+        self.assertEqual(self.ge.call_args_list[0].args[1:], (4602, 30))
+        self.assertIsNone(self.ge.call_args_list[-1].args[1])
+
+    def test_automatic_draw_straddling_hour_never_adds_a_final(self):
+        launched, _ = self.simulate(lambda t: 2 if 200 <= t < 400 else 0,
+            state_at=lambda t: int(t >= 200), cut_in_first=True, automatic=True,
+            draw_seconds={"water_draw_2": 3602.05})
+        self.assertEqual(launched[1:], [("water_draw_2", 700)])
 
     def test_next_draw_starts_at_element_cut_out(self):
         def power_at(t):

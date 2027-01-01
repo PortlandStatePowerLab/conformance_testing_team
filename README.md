@@ -114,9 +114,9 @@ Outside Communication at 0:00, Load Up at 0:15, then Load Up or Shed at 13:00,
 ending at 30:00. Restore sends only Outside Communication at 31:15 and ends at
 41:15. Load Up and Shed durations are requested as 60 minutes.
 
-Water draws have five types: `Volume`, `Cut-in`, and `Temp Drop` (described
-here), and `FHR Temp Drop` and `FHR Final` for DOE first-hour rating tests
-(described under [FHR Temp Drop draws](#fhr-temp-drop-draws)).
+New schedules offer `Volume`, `Cut-in`, and `Temp Drop`. For automatic first-hour
+testing see [Automatic FHR](#automatic-fhr). The following recovery rules
+apply with FHR unchecked.
 
 Water Draw `Time (min)` is represented by `max_draw_minutes` and appears in
 the browser editor as **Max time (min)**. A `Cut-in` draw uses `TBD` for its
@@ -161,28 +161,47 @@ scale. Each temperature axis fits the measured outlet temperatures, reported
 CTA setpoints and any draw stop threshold. Command shading and the operational
 state band use their own recorded timestamps.
 
-### FHR Temp Drop draws
+### Automatic FHR
 
-`FHR Temp Drop` implements the DOE first-hour rating rule for heat pump water
-heaters with supplemental resistive heating: start each successive draw
-immediately after the first of either the compressor or the uppermost
-resistive element cuts out. It uses the same fields as Temp Drop (Temp Drop
-and Max time), but stops as the DOE procedure requires: when the outlet falls
-to the draw's own maximum outlet temperature (T*max,i, taken from 15 seconds
-after the valve opens) minus the Temp Drop value, held for 20 consecutive
-samples. Regular Temp Drop draws stop at the station setpoint minus the
-Temp Drop value. The peak and stop temperature of each FHR draw are recorded in
-its `WATER_DRAW_STOPPED` log line.
+In the schedule editor select **First Hour Rating (FHR)** (off by default).
+Use Run Normal, one TBD Cut-in, one TBD Temp Drop, and a TBD Test End.
+See `software/gui/gui_schedules/FHR-DOE-1hr.csv`. Set the drop and maximum
+duration once. The runner generates additional draws with unique IDs.
+The CSV flags `fhr_enabled` and `fhr_grid_emergency` apply to the whole schedule.
+Older files without these columns default to both off.
 
-The first FHR Temp Drop either has a fixed start time or, to follow the DOE
-start, is a `TBD` draw directly after a Cut-in draw: schedule Run Normal at
-00:00:00, then a `TBD` Cut-in (the preconditioning draw: open on cut-out, close
-on cut-in), then `TBD` FHR Temp Drop draws. The first FHR draw then starts 5
-minutes after the Cut-in's recovery cut-out (OpState idle, i.e. all
-temperature controllers satisfied), as DOE specifies for heaters whose
-internal tank temperatures cannot be measured; it is logged as a
-`draw_release` with trigger `cut_out_plus_5_min`. Later FHR Temp Drop draws
-must use `TBD` and may follow a Volume, Temp Drop, or FHR Temp Drop draw.
+For all scheduled Temp Drop draws, raw sampling continues every 0.5 s.
+The reference is the highest valid outlet reading sampled at 15 s, 20 s,
+25 s and so on from valve opening. Each valid reading is compared with
+that peak minus the configured drop. There is no setpoint arming delay.
+
+* CTA still controls preconditioning up to valve closure at cut-in. Then the
+  runner uses one-second RMS current observations from the power monitor.
+  It shares the event timeline's current bands and hysteresis. Only fan and
+  standby qualify after heating has been seen. Invalid or missing samples
+  (gap over 3 s) and renewed heating restart the five-minute wait.
+* The first Temp Drop valve opening starts the hour. Further draws require
+  both heat sources off, with five seconds of confirmation if the element
+  was observed in that cycle. Without further heating the runner waits for
+  the hour. Live and Data show measured volume, including any uncredited draw.
+* At one hour finish an active draw. If idle, start a final draw for at least
+  30 s using its own peak minus the configured drop. The previous cutoff is
+  used only for credit eligibility during the first 30 s. This experimental
+  stopping rule differs from DOE Appendix E. Max time and fault stops still apply.
+* Optional experimental Grid Emergency (GE) defaults off. After first valve
+  opening, the runner locks the controller directory and adds a dated GE to
+  schedule.csv without replacing pending commands. Requested duration is Max
+  time rounded up to whole minutes using normal CTA duration encoding. On
+  shutdown it removes the unclaimed GE and requests Run Normal. If the runner
+  crashes, check for a pending auto_fhr_ge row before restarting the controller.
+  GE does not disconnect power. Compare command results in cta_events.csv
+  with fhr_heating transitions in orchestrator_events.csv and power.csv.
+  This is an experimental station protocol, not a verified DOE rating.
+
+### Legacy FHR Temp Drop draws
+
+Existing schedules with explicit FHR Temp Drop and FHR Final rows retain
+their original release strategy when automatic FHR is disabled.
 
 OpState cannot tell which heat source is running, so element cut-out is
 detected from `power.csv`: after the previous valve closes, power at or above
@@ -211,13 +230,12 @@ out. The stations cannot measure that temperature before a draw, so:
   is an example: on 2026-11-27 its element cut out with the top of the tank at
   about 113-115 °F.
 
-### FHR Final draw and the one-hour end
+### Legacy FHR Final draw and the one-hour end
 
 DOE first-hour rating counts only the draws that fit in one hour from the
 start of the first draw. Add an `FHR Final` draw (start `TBD`, Max time only)
 after the FHR Temp Drop draws and before a `TBD` Test End to end the test that
-way; `software/gui/gui_schedules/FHR-DOE-1hr.csv` is a ready example for
-HPWH-C (Run Normal, Cut-in, one FHR Temp Drop, FHR Final). Heaters that recover
+way. Heaters that recover
 faster need more FHR Temp Drop rows; any not started within the hour are skipped. FHR Final must follow an
 FHR Temp Drop and be the last draw. Without an FHR Final draw there is no
 one-hour limit: FHR Temp Drop draws continue until the schedule's Test End.

@@ -278,7 +278,7 @@ function releaseText(draw) {
   if (!release || !release.trigger) return "—";
   const text = label(release.trigger);
   if (release.trigger === "fhr_one_hour") {
-    return draw.cut_off_f == null ? text : `${text}; stop at ${fmtNum(draw.cut_off_f, 1, "°F")}`;
+    return draw.cut_off_f == null ? text : `${text}; ${draw.credit_only ? "credit threshold" : "stop at"} ${fmtNum(draw.cut_off_f, 1, "°F")}`;
   }
   if (release.trigger !== "element_cut_out") return text;
   const peak = draw.early_outlet_peak_f;
@@ -305,12 +305,27 @@ function renderTiles(container, stats, {live, now}) {
       ["EnergyTake", heater.energy_take_wh ? fmtNum(heater.energy_take_wh.wh / 1000, 3, "kWh") : "—"],
     ]),
   ];
+  if (stats.fhr?.mode) {
+    const fhr = stats.fhr;
+    const at = stats.finished?.t ?? now;
+    const draws = stats.draws.filter(d => ["temp drop", "fhr final"].includes(d.draw_type));
+    const volume = draws.reduce((sum, d) => sum + (d.volume_gal || 0), 0);
+    tiles.push(tile("First hour rating", [
+      ["Heating", label(fhr.mode)],
+      ["Observation left", fhr.deadline ? fmtDuration(Math.max(0, fhr.deadline - at)) : "Preconditioning"],
+      ["Next draw", fhr.release_at ? fmtDuration(Math.max(0, fhr.release_at - at)) : "-"],
+      ["Draws / measured", `${draws.length} / ${fmtNum(volume, 2, "gal")}`],
+      ["Grid Emergency", fhr.ge || "-"],
+    ]));
+  }
   if (live) {
     tiles.push(tile("Current draw", draw ? [
       ["Draw", `${draw.event_id} (${label(draw.draw_type) || "volume"})`],
       ["Running for", fmtDuration(now - draw.start)],
       ["Volume", fmtNum(draw.volume_gal, 2, "gal")],
       ["Flow", fmtNum(draw.last_flow_gpm, 2, "GPM")],
+      ["Reference peak", fmtNum(draw.t_max_f, 1, "°F")],
+      ["Cutoff", fmtNum(draw.peak_cutoff, 1, "°F")],
       ["Outlet", fmtNum(draw.last_hot_f, 1, "°F")],
     ] : [["Valve", "closed"]]));
   }

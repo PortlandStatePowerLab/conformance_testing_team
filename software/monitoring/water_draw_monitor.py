@@ -122,6 +122,8 @@ def build_parser() -> argparse.ArgumentParser:
             "(DOE FHR final draw)"
         ),
     )
+    parser.add_argument("--credit-cutoff-f", type=float)
+    parser.add_argument("--credit-after", type=float, help="Apply credit rule only if opening after this monotonic deadline")
     parser.add_argument(
         "--stop-temp-f",
         type=float,
@@ -184,6 +186,12 @@ def build_parser() -> argparse.ArgumentParser:
 def validate_draw_arguments(args: argparse.Namespace) -> None:
     if args.draw_type == "volume" and args.target_gal is None:
         raise ValueError("Volume draw requires --target-gal")
+    if args.credit_after is not None and (args.credit_cutoff_f is None or not math.isfinite(args.credit_after)):
+        raise ValueError("--credit-after requires a previous cutoff and a finite deadline")
+    if args.credit_cutoff_f is not None and (
+        args.stop_rule != STOP_RULE_PEAK or not math.isfinite(args.credit_cutoff_f)
+    ):
+        raise ValueError("Final credit requires a peak draw and finite previous cutoff")
     if args.stop_rule == STOP_RULE_CUTOFF:
         if args.draw_type != "temp_drop":
             raise ValueError("--stop-rule cutoff applies only to Temp Drop draws")
@@ -301,6 +309,7 @@ def run_draw(args: argparse.Namespace, stop_event: threading.Event) -> int:
         low_flow_start: float | None = None
         temperature_armed = False
         stop_temp_count = 0
+        next_peak_sample = PEAK_START_SECONDS
         peak_hot_temp_f: float | None = None
         peak_stop_temp_f: float | None = None
         # Cutoff rule: whether any reading in the first 30 s exceeded the cut-off
@@ -348,13 +357,16 @@ def run_draw(args: argparse.Namespace, stop_event: threading.Event) -> int:
                 flush=True,
             )
 
+            valve.open()
             start = time.monotonic()
             previous_sample_time = start
-            valve.open()
+            if args.credit_after is not None and start < args.credit_after:
+                args.credit_cutoff_f = None
             print(
                 "WATER_DRAW_VALVE_OPEN "
                 + json.dumps(
                     {
+                        "monotonic": start,
                         "event_id": args.event_id,
                         "timestamp_pacific": pacific_timestamp(),
                     }
@@ -411,17 +423,16 @@ def run_draw(args: argparse.Namespace, stop_event: threading.Event) -> int:
                             stop_temp_count = TEMP_CONFIRMATION_SAMPLES
                     elif args.stop_rule == STOP_RULE_PEAK:
                         invalid_temp_count = 0
-                        if elapsed >= PEAK_START_SECONDS:
-                            peak_hot_temp_f = (
-                                hot_temp_f if peak_hot_temp_f is None
-                                else max(peak_hot_temp_f, hot_temp_f)
-                            )
+                        if elapsed >= next_peak_sample:
+                            next_peak_sample += 5 * (1 + int((elapsed - next_peak_sample) // 5))
+                            peak_hot_temp_f = hot_temp_f if peak_hot_temp_f is None else max(peak_hot_temp_f, hot_temp_f)
                             peak_stop_temp_f = peak_hot_temp_f - args.temp_drop_f
-                            stop_temp_count = (
-                                stop_temp_count + 1
-                                if hot_temp_f <= peak_stop_temp_f + TEMPERATURE_COMPARISON_EPSILON_F
-                                else 0
-                            )
+                        if args.credit_cutoff_f is not None and elapsed <= FINAL_DRAW_MIN_SECONDS:
+                            exceeded_cutoff_in_min_run |= hot_temp_f > args.credit_cutoff_f + TEMPERATURE_COMPARISON_EPSILON_F
+                        if (peak_stop_temp_f is not None
+                                and (args.credit_cutoff_f is None or elapsed >= FINAL_DRAW_MIN_SECONDS)
+                                and hot_temp_f <= peak_stop_temp_f + TEMPERATURE_COMPARISON_EPSILON_F):
+                            stop_temp_count = TEMP_CONFIRMATION_SAMPLES
                     else:
                         invalid_temp_count = 0
                         arm_temp_f = temperature_arm_threshold_f(
@@ -491,6 +502,7 @@ def run_draw(args: argparse.Namespace, stop_event: threading.Event) -> int:
                     valve.cleanup()
                 except BaseException as error:
                     cleanup_error = error
+            closed_at = time.monotonic()
             if sensor_session is not None:
                 try:
                     sensor_session.close()
@@ -503,7 +515,7 @@ def run_draw(args: argparse.Namespace, stop_event: threading.Event) -> int:
                             f"Sensor session cleanup also failed: {error!r}"
                         )
 
-            elapsed = time.monotonic() - start
+            elapsed = closed_at - start
             writer.writerow(
                 _row(
                     event_id=args.event_id,
@@ -528,12 +540,14 @@ def run_draw(args: argparse.Namespace, stop_event: threading.Event) -> int:
                         "final_hot_temp_f": (
                             last_snapshot.hot_temp_f if last_snapshot is not None else None
                         ),
+                        "monotonic": closed_at,
+                        "credit_cutoff_f": args.credit_cutoff_f,
                         "peak_hot_temp_f": peak_hot_temp_f,
                         "stop_temp_f": (
                             args.stop_temp_f if args.stop_rule == STOP_RULE_CUTOFF else peak_stop_temp_f
                         ),
                         "exceeded_cutoff_in_min_run": (
-                            exceeded_cutoff_in_min_run if args.stop_rule == STOP_RULE_CUTOFF else None
+                            exceeded_cutoff_in_min_run if args.stop_rule == STOP_RULE_CUTOFF or args.credit_cutoff_f is not None else None
                         ),
                         "exit_code": exit_code,
                     }

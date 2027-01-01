@@ -126,6 +126,8 @@ class ScheduleEvent:
     notes: str
     source_row: int
     automatic_outside_communication: bool = True
+    fhr_enabled: bool = False
+    fhr_grid_emergency: bool = False
 
     @property
     def expected_draw_seconds(self) -> float | None:
@@ -379,6 +381,8 @@ def _parse_row(row: dict[str, str], row_number: int) -> ScheduleEvent:
         max_draw_minutes=max_draw_minutes,
         notes=row["notes"].strip(),
         source_row=row_number,
+        fhr_enabled=_parse_bool(row.get("fhr_enabled") or "FALSE"),
+        fhr_grid_emergency=_parse_bool(row.get("fhr_grid_emergency") or "FALSE"),
         automatic_outside_communication=_parse_bool(
             (row.get("automatic_outside_communication") or "TRUE").strip()
         ),
@@ -399,6 +403,7 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
             normalized_columns.pop()
         accepted_columns = (SCHEDULE_COLUMNS, EXTENDED_SCHEDULE_COLUMNS, DRAW_SCHEDULE_COLUMNS, DRAW_EXTENDED_SCHEDULE_COLUMNS)
         accepted_columns += tuple(columns + ("automatic_outside_communication",) for columns in accepted_columns)
+        accepted_columns += tuple(columns + ("fhr_enabled", "fhr_grid_emergency") for columns in accepted_columns)
         if tuple(normalized_columns) not in accepted_columns:
             raise ScheduleValidationError(
                 [
@@ -411,7 +416,7 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
         for row_number, row in enumerate(reader, start=2):
             unexpected_values: list[str] = []
             for column, value in row.items():
-                if column in set(DRAW_EXTENDED_SCHEDULE_COLUMNS) | set(EXTENDED_SCHEDULE_COLUMNS) | {"automatic_outside_communication"}:
+                if column in set(DRAW_EXTENDED_SCHEDULE_COLUMNS) | set(EXTENDED_SCHEDULE_COLUMNS) | {"automatic_outside_communication", "fhr_enabled", "fhr_grid_emergency"}:
                     continue
                 if isinstance(value, list):
                     unexpected_values.extend(
@@ -441,6 +446,8 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
             seen_ids[event.event_id] = event.source_row
 
     enabled_in_source_order = [event for event in events if event.enabled]
+    if len({(e.fhr_enabled, e.fhr_grid_emergency) for e in events}) > 1:
+        errors.append("FHR options must be identical on every row")
     modes = {event.automatic_outside_communication for event in events}
     if len(modes) > 1:
         errors.append("automatic_outside_communication must be the same on every schedule row")
@@ -530,6 +537,9 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
                 and not (previous_draw.draw_type == "volume" and previous_draw.dependent_end)
             ):
                 errors.append("TBD test end requires a final Temp Drop, FHR Temp Drop, FHR Final, or TBD Volume draw")
+            elif event.fhr_enabled:
+                replacement = replace(event, offset_seconds=previous_draw.offset_seconds
+                                      + FHR_ONE_HOUR_SECONDS + math.ceil(previous_draw.expected_draw_seconds or 0))
             elif previous_draw.draw_type == FHR_FINAL:
                 # The test ends as soon as the final draw, or the draw running at
                 # one hour, ends; allow for the longest of their Max times.
@@ -578,6 +588,25 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
         errors.append("enabled events cannot occur after the test end event")
 
     draws = [event for event in enabled_events if event.event_type == "water_draw"]
+    if any(e.fhr_grid_emergency and not e.fhr_enabled for e in enabled_events):
+        errors.append("FHR Grid Emergency requires FHR mode")
+    if any(e.fhr_enabled for e in enabled_events):
+        if ([d.draw_type for d in draws_in_source_order] != ["cut-in", "temp drop"]
+                or not all(d.dependent_end for d in draws_in_source_order)
+                or not all(e.dependent_end for e in end_events)):
+            errors.append("FHR requires one TBD Cut-in, one TBD Temp Drop and a TBD Test End")
+        if any(e.event_id.lower().startswith(("auto_fhr_", "water_draw_auto_fhr_")) for e in events):
+            errors.append("The auto_fhr_ and water_draw_auto_fhr_ prefixes are reserved in FHR mode")
+        if draws and (draws[-1].max_draw_minutes or 0) * 60 <= 30:
+            errors.append("FHR Temp Drop Max time must exceed the 30 second final draw minimum")
+        if any(e.fhr_grid_emergency for e in enabled_events):
+            if any(e.action == "grid_emergency" for e in enabled_events):
+                errors.append("Remove manual Grid Emergency when automatic FHR GE is selected")
+            if draws:
+                try:
+                    encode_event_duration(str(math.ceil(draws[-1].max_draw_minutes or 0)))
+                except ValueError as exc:
+                    errors.append(f"Invalid FHR GE duration: {exc}")
     for current, following in zip(draws, draws[1:]):
         expected_end = current.offset_seconds + (current.expected_draw_seconds or 0.0)
         if expected_end > following.offset_seconds:
