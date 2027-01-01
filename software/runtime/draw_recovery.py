@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+# Intermediate draws and legacy FHR retain their heating-start window.
 OBSERVATION_SECONDS = 30 * 60
+FINAL_OBSERVATION_SECONDS = 10 * 60
 RECOVERY_TIMEOUT_SECONDS = 12 * 60 * 60
 STATE_FRESHNESS_SECONDS = 120
 RUNNING_STATES = {1, 2, 3, 7, 12, 13}
@@ -18,7 +20,7 @@ class DrawRecovery:
 
     def __init__(self, started: float, *, final: bool):
         self.final = final
-        self.deadline = started + OBSERVATION_SECONDS
+        self.deadline = started + (FINAL_OBSERVATION_SECONDS if final else OBSERVATION_SECONDS)
         self.heating_deadline = None
         self.phase = "waiting_for_heat"
         self.last_state_at = None
@@ -35,7 +37,7 @@ class DrawRecovery:
             self.heating_deadline = now + RECOVERY_TIMEOUT_SECONDS
         elif self.phase == "heating" and state in IDLE_STATES:
             self.phase = "observing" if self.final else "recovered"
-            self.deadline = now + OBSERVATION_SECONDS
+            self.deadline = now + FINAL_OBSERVATION_SECONDS
 
     def action(self, now: float) -> str | None:
         if self.phase == "heating" and now >= self.heating_deadline:

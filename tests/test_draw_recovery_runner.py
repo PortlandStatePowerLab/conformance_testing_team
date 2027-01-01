@@ -125,7 +125,8 @@ class RecoveryRunnerTests(unittest.TestCase):
         self.assertEqual([item[0] for item in launched], ["water_draw_1", "second"])
         self.assertGreaterEqual(launched[1][1], 300)
         self.assertLess(launched[1][1], 360)
-        self.assertGreaterEqual(finished - launched[1][1], 1800)
+        self.assertGreaterEqual(finished - launched[1][1], 600)
+        self.assertLess(finished - launched[1][1], 720)
         self.assertTrue(any(call.args[:2] == ("run_finished", "completed") for call in calls))
 
     def test_draw_status_keeps_cta_result_during_draw_and_recovery(self):

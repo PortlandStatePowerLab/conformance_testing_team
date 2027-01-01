@@ -24,6 +24,8 @@ try:
 except ImportError:
     from software.cta.cta_operational_states import CUT_IN_STATES_BY_ACTION
 
+from software.runtime.draw_recovery import FINAL_OBSERVATION_SECONDS, OBSERVATION_SECONDS
+
 CUT_IN_RECOVERY_TIMEOUT_SECONDS = 12 * 60 * 60
 # FHR Temp Drop ends like Temp Drop but, after the first draw, starts at the
 # first heater cut-out (resistive element or compressor) following the
@@ -518,7 +520,7 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
                         event,
                         offset_seconds=previous_draw.offset_seconds
                         + int(math.ceil(previous_draw.expected_draw_seconds or 0))
-                        + CUT_IN_RECOVERY_TIMEOUT_SECONDS + 30 * 60,
+                        + CUT_IN_RECOVERY_TIMEOUT_SECONDS + OBSERVATION_SECONDS,
                     )
             elif previous_draw is not None and (
                 previous_draw.draw_type == "cut-in"
@@ -557,7 +559,7 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
                     event,
                     offset_seconds=previous_draw.offset_seconds
                     + int(math.ceil(previous_draw.expected_draw_seconds or 0))
-                    + CUT_IN_RECOVERY_TIMEOUT_SECONDS + 60 * 60,
+                    + CUT_IN_RECOVERY_TIMEOUT_SECONDS + 2 * FINAL_OBSERVATION_SECONDS,
                 )
         if replacement is not event:
             events[events.index(event)] = replacement

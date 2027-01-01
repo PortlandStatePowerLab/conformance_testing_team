@@ -79,7 +79,7 @@ class MasterScheduleTests(unittest.TestCase):
         )
         self.assertEqual(
             events[-1].offset_seconds,
-            180 * 60 + 2 * CUT_IN_RECOVERY_TIMEOUT_SECONDS,
+            140 * 60 + 2 * CUT_IN_RECOVERY_TIMEOUT_SECONDS,
         )
 
     def test_fixed_volume_cannot_follow_state_controlled_draw(self):
@@ -127,7 +127,7 @@ class MasterScheduleTests(unittest.TestCase):
             events = load_schedule(path)
         self.assertEqual(events[0].draw_type, "temp drop")
         self.assertTrue(events[-1].dependent_end)
-        self.assertEqual(events[-1].offset_seconds, 2 * 3600 + 35 * 60 + CUT_IN_RECOVERY_TIMEOUT_SECONDS + 60 * 60)
+        self.assertEqual(events[-1].offset_seconds, 2 * 3600 + 35 * 60 + CUT_IN_RECOVERY_TIMEOUT_SECONDS + 20 * 60)
 
     def test_tbd_end_is_rejected_for_volume_draw(self):
         rows = [

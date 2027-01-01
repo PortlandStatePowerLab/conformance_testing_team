@@ -155,16 +155,16 @@ The orchestrator consumes the controller's existing 30-second
 `cta_events.csv` OpState records and does not issue additional CTA reads.
 
 After a Temp Drop, the next Volume or Temp Drop must use `TBD`. Subsequent
-Temp Drop draws also use `TBD` after Volume draws. After the valve closes,
+Temp Drop draws also use `TBD` after Volume draws. After an intermediate draw closes,
 running OpState followed by idle releases the next draw immediately. If idle,
 the system allows 30 minutes for heating to begin; if it never begins, the test
 ends and remaining draws are logged as skipped. Heating already active at valve
 closure counts. Recovery heating has a 12-hour timeout from its first observation.
 
 Use `TBD` Test End after a final Temp Drop, FHR Temp Drop, or TBD Volume to
-continue recording for 30 minutes after valve closure. After an `FHR Final`
+continue recording for 10 minutes after valve closure. After an `FHR Final`
 draw, a `TBD` Test End ends the test when that draw ends (see below). If heating is active, or first
-starts during that window, wait for idle and then record another 30 minutes.
+starts during that window, wait for CTA idle and then record another 10 minutes.
 Only that first heating phase extends the timer; later cycles do not reset it.
 A fixed Test End still stops the test at the scheduled time.
 
