@@ -15,6 +15,9 @@ PRIVATE_EQUIPMENT_DIRECTORY = EQUIPMENT_DIRECTORY.parent / "private" / "equipmen
 PUBLIC_EQUIPMENT_FIELDS = (
     "equipment_id", "display_name", "date_added", "capacity_gallons", "temperature_setpoint_f",
 )
+# Optional public fields; copied when present in the private record.
+FHR_ELEMENT_RELEASE_FIELD = "fhr_release_on_element_cut_out"
+OPTIONAL_PUBLIC_EQUIPMENT_FIELDS = (FHR_ELEMENT_RELEASE_FIELD,)
 SNAPSHOT_FILENAME = "equipment.json"
 STATION_FOLDER = re.compile(r"^WH[-_](\d+)$", re.IGNORECASE)
 
@@ -143,10 +146,28 @@ def public_equipment_record(equipment: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"Equipment {field} must be a finite number")
     if equipment["capacity_gallons"] <= 0:
         raise ValueError("Equipment capacity_gallons must be positive")
-    snapshot = {field: equipment[field] for field in PUBLIC_EQUIPMENT_FIELDS}
+    if FHR_ELEMENT_RELEASE_FIELD in equipment and not isinstance(equipment[FHR_ELEMENT_RELEASE_FIELD], bool):
+        raise ValueError(f"Equipment {FHR_ELEMENT_RELEASE_FIELD} must be true or false")
+    record = {field: equipment[field] for field in PUBLIC_EQUIPMENT_FIELDS}
+    record.update({field: equipment[field] for field in OPTIONAL_PUBLIC_EQUIPMENT_FIELDS if field in equipment})
     if "setpoint_conversion" in equipment:
-        snapshot["setpoint_conversion"] = _public_setpoint_conversion(equipment["setpoint_conversion"])
-    return snapshot
+        record["setpoint_conversion"] = _public_setpoint_conversion(equipment["setpoint_conversion"])
+    return record
+
+
+def fhr_release_on_element_cut_out(equipment: dict[str, Any] | None) -> bool:
+    """Whether FHR draws may start at element cut-out on this heater (default true).
+
+    False records that the heater's element cut-out does not bring the water
+    above the thermostat into the DOE 125 +/- 5 F range, so FHR draws must wait
+    for compressor cut-out instead.
+    """
+    if not equipment:
+        return True
+    value = equipment.get(FHR_ELEMENT_RELEASE_FIELD, True)
+    if not isinstance(value, bool):
+        raise ValueError(f"Equipment {FHR_ELEMENT_RELEASE_FIELD} must be true or false")
+    return value
 
 
 def generate_public_equipment(

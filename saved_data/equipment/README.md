@@ -2,7 +2,11 @@
 
 The source of truth on each Pi is `saved_data/private/equipment/WH-stationN.json`.
 It contains the full equipment details, persistent random equipment_id,
-display_name (HPWH-N), date_added, capacity_gallons, and temperature_setpoint_f.
+display_name (HPWH-N), date_added, capacity_gallons, and temperature_setpoint_f,
+and optionally fhr_release_on_element_cut_out (true or false; default true).
+Set it to false for a heater whose resistive element cuts out before the water
+above its thermostat reaches 125 ± 5 °F, so FHR Temp Drop draws wait for
+compressor cut-out (see the FHR Temp Drop section of the main README).
 The GUI reads this full private record so the operator can identify the heater.
 Calibration records and their backups are PUBLIC in `saved_data/calibration/`.
 They retain all sensor measurements and sensor/reference-instrument details.
@@ -14,7 +18,8 @@ The entire private directory is ignored by Git; public calibration is tracked.
 
 The files in `saved_data/equipment/` are generated public records. They contain
 only equipment_id, display_name, date_added, capacity_gallons, and
-temperature_setpoint_f. Never edit these copies directly: edit the private record.
+temperature_setpoint_f, plus fhr_release_on_element_cut_out when the private record
+sets it. Never edit these copies directly: edit the private record.
 The GUI refreshes the matching public record when loading equipment, and the
 runner refreshes it before writing the same anonymous record to a new run.
 To refresh all public records manually, from the repository directory run:
