@@ -221,6 +221,18 @@ class RunDataTests(unittest.TestCase):
         self.assertEqual(stats["fhr"], {"mode": "fan", "release_at": None, "ge": "scheduled"})
         self.assertEqual(stats["active_draw"]["peak_cutoff"], 106)
 
+    def test_saved_grid_emergency_warning(self):
+        write(self.run / "orchestrator_events.csv", ORCHESTRATOR_COLUMNS, [
+            dict(timestamp_pacific=ts(1), event="ge_performance", status="warning",
+                 details='{"Heating assessment":"Heating restarted"}'),
+            dict(timestamp_pacific=ts(1), event="run_warning", status="warning", details='{"message":"Check heating"}'),
+            dict(timestamp_pacific=ts(1), event="run_finished", status="completed_with_warnings", details="{}"),
+        ])
+        stats = load_run(self.run).statistics()
+        self.assertEqual(stats["warnings"], ["Check heating"])
+        self.assertEqual(stats["ge_performance"]["Heating assessment"], "Heating restarted")
+        self.assertEqual(stats["finished"]["status"], "completed_with_warnings")
+
     def test_empty_directory_is_not_an_error(self):
         stats = load_run(self.run).statistics()
         self.assertIsNone(stats["elapsed_seconds"])

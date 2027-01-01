@@ -161,6 +161,8 @@ class FhrReleaseRunnerTests(unittest.TestCase):
         self.assertEqual(launched[1:], [("water_draw_2", 1000), ("water_draw_auto_fhr_2", 1505),
                                        ("water_draw_auto_fhr_3", 2000), ("water_draw_auto_fhr_final", 4602)])
         self.assertEqual(self.stop_temps, {"water_draw_auto_fhr_final": 105})
+        self.assertTrue(any(c.args[:2] == ("run_finished", "completed_with_warnings") for c in calls))
+        self.assertTrue(any(c.args[0] == "ge_performance" for c in calls))
         self.assertEqual(self.ge.call_args_list[0].args[1:], (4602, 30))
         self.assertIsNone(self.ge.call_args_list[-1].args[1])
 
@@ -304,11 +306,9 @@ class FhrReleaseRunnerTests(unittest.TestCase):
         self.assertTrue(any(call.args[:2] == ("fhr_release", "no_heating") for call in calls))
         self.assertGreaterEqual(launched[1][1], 3600)
 
-    def test_final_draw_is_skipped_without_previous_cut_off(self):
-        launched, calls = self.simulate(self.compressor_only, final=True, draw_seconds={"water_draw_1": 900})
-        self.assertEqual([item[0] for item in launched], ["water_draw_1"])
-        self.assertEqual(self.skipped(calls), {"second": "fhr_one_hour_reached", "final": "previous_cut_off_unknown"})
-        self.assertTrue(any(call.args[:2] == ("run_finished", "completed") for call in calls))
+    def test_missing_previous_cutoff_fails_the_run(self):
+        with self.assertRaisesRegex(RuntimeError, "previous cutoff"):
+            self.simulate(self.compressor_only, final=True, draw_seconds={"water_draw_1": 900})
 
 
 if __name__ == "__main__":

@@ -50,6 +50,7 @@
     #preflight-failures { color: #b42318; margin-top: .5rem; }
     #run-status { border-left: .4rem solid #0969da; }
     #run-status.failed { border-left-color: #cf222e; }
+    #run-status.completed_with_warnings { border-left-color: #d97706; }
     #run-status.completed { border-left-color: #238636; }
     #run-status.stopped { border-left-color: #d97706; }
     #recording-warning { color: #78350f; background: #fef3c7; padding: .5rem; margin-top: .5rem; }
@@ -764,7 +765,7 @@ function renderRun(run) {
     !run || !["launching", "initializing", "running", "stopping", "finalizing", "generating_outputs", "publishing_results"].includes(run.state);
   if (!run) { runStatus.hidden = true; updateWorkflowState(); return; }
   runStatus.hidden = false;
-  const warningText = run.recording_warning || "";
+  const warningText = [...new Set([run.recording_warning, ...(run.run_warnings || [])].filter(Boolean))].join(" ");
   if (recordingWarning.textContent !== warningText) recordingWarning.textContent = warningText;
   recordingWarning.hidden = !warningText;
   runStatus.className = `status ${run.state || ""}`;
@@ -800,7 +801,7 @@ function renderRun(run) {
   runStep.textContent = [run.message, run.state === "running" ? run.cta_status : "", next].filter(Boolean).join(" · ");
   runStep.hidden = !runStep.textContent;
   runDetails.textContent = `${[started, `${remainingLabel} ${clockText(remaining)}`].filter(Boolean).join(" · ")}${recovery}${run.error ? ` · ${run.error}` : ""}${warnings}`;
-  const terminal = ["completed", "failed", "stopped"].includes(run.state);
+  const terminal = ["completed", "completed_with_warnings", "failed", "stopped"].includes(run.state);
   refreshRunButton.textContent = terminal ? "Dismiss test" : "Refresh status";
   stopTestButton.hidden = !["launching", "initializing", "running"].includes(run.state);
   deleteStoppedResultsButton.hidden = run.state !== "stopped" || !run.result_directory || Boolean(run.results_deleted);
@@ -818,13 +819,13 @@ async function refreshRunStatus() {
 }
 
 async function dismissTerminalRun() {
-  if (!activeRun || !["completed", "failed", "stopped"].includes(activeRun.state)) return;
+  if (!activeRun || !["completed", "completed_with_warnings", "failed", "stopped"].includes(activeRun.state)) return;
   await request("/api/runs/current/dismiss", {});
   renderRun(null);
 }
 
 refreshRunButton.onclick = async () => {
-  if (activeRun && ["completed", "failed", "stopped"].includes(activeRun.state)) {
+  if (activeRun && ["completed", "completed_with_warnings", "failed", "stopped"].includes(activeRun.state)) {
     await dismissTerminalRun();
   } else {
     await refreshRunStatus();

@@ -41,6 +41,12 @@
       </div>
       <p id="run-loading" class="muted" hidden>Loading run data…</p>
     </div>
+    <div class="card warnings" id="run-warnings" hidden></div>
+    <div class="card" id="ge-report" hidden>
+      <h2>Grid Emergency response</h2>
+      <p class="muted">Dispatch is the controller's send attempt. Measured heating is evaluated through valve closure.</p>
+      <table><tbody id="ge-values"></tbody></table>
+    </div>
     <div id="tiles" class="tiles"></div>
     <div class="card">
       <div class="chart-toolbar">
@@ -96,7 +102,7 @@ function renderRuns() {
       el("td", {text: fmtTime(run.start, true)}),
       el("td", {text: fmtDuration(run.duration_seconds)}),
       el("td", {text: String(run.draws)}),
-      el("td", {}, el("span", {class: `badge ${run.outcome || ""}`, text: run.outcome || "unknown"})));
+      el("td", {}, el("span", {class: `badge ${run.outcome || ""}`, text: (run.outcome || "unknown").replaceAll("_", " ")})));
     row.onclick = () => openRun(run.name);
     return row;
   }));
@@ -149,7 +155,13 @@ async function openRun(name) {
   $("#run-loading").hidden = true;
   const stats = body.stats;
   const outcome = stats.finished ? stats.finished.status : "unfinished";
-  $("#run-outcome").textContent = outcome;
+  $("#run-outcome").textContent = outcome.replaceAll("_", " ");
+  $("#run-warnings").hidden = !stats.warnings.length;
+  $("#run-warnings").replaceChildren(...stats.warnings.map(text => el("p", {text})));
+  const ge = Object.entries(stats.ge_performance || {});
+  $("#ge-report").hidden = !ge.length;
+  $("#ge-values").replaceChildren(...ge.map(([key, value]) =>
+    el("tr", {}, el("th", {text: key}), el("td", {text: String(value ?? "Unavailable")}))));
   $("#run-outcome").className = `badge ${outcome}`;
   $("#run-times").textContent = stats.test_start
     ? `${fmtTime(stats.test_start, true)} – ${fmtTime(stats.finished ? stats.finished.t : stats.last_data, true)}` : "";

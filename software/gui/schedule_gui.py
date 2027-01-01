@@ -95,7 +95,7 @@ ACTIVE_RUN_STATES = {
     "generating_outputs", "publishing_results", "stopping",
 }
 STOPPABLE_RUN_STATES = {"launching", "initializing", "running"}
-TERMINAL_RUN_STATES = {"completed", "failed", "stopped"}
+TERMINAL_RUN_STATES = {"completed", "completed_with_warnings", "failed", "stopped"}
 EQUIPMENT_FIELDS = {
     "manufacturer": str, "model_number": str, "year": int, "voltage": str,
     "capacity_gallons": int, "station_id": str, "date_added": str,

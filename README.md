@@ -23,6 +23,29 @@ You should now see the conformance test schedule open and ready to use
 * The schedule-gui python script times out after 168 hours (7 days) of no post or get requests so that the service ends in case someone forgets about the tmux or python script running
 
 
+## Completed with warnings
+
+A completed run retains its results and returns success even when the GUI
+shows **Completed with warnings**. The runner saves individual `run_warning`
+messages and the `completed_with_warnings` outcome in `orchestrator_events.csv`.
+Review these messages on the Data page or in the workbook. Failed and stopped
+runs keep their original outcome. A missing cutoff required by an FHR final
+draw fails the run. A measured final draw with zero credit is a valid result.
+
+For automatic FHR with experimental GE enabled, the **Grid Emergency** sheet
+and Data page compare the scheduled time, controller dispatch attempt and
+command result with one-second current classifications through valve closure.
+The last fresh pre-dispatch sample supplies RMS current and real power. The
+reported delay to the first off observation includes sampling latency. A fan
+or standby reading counts as off. An already-idle heater provides no evidence
+that GE caused a shutdown.
+
+Warnings flag missing or negative command results, heating still observed at
+the end, heating restarting, or insufficient evidence (including measurement
+gaps over three seconds). Check the observation duration, since a draw ending
+near dispatch can leave very little time to observe a response. GE does not
+disconnect power. The result describes the observed interval only.
+
 ## Serial recording warnings
 
 If the controller reports a recording failure, the GUI shows **Serial

@@ -28,7 +28,7 @@ nav.pages a.live::before { content: "● "; color: #cf222e; }
 .badge.running, .badge.launching, .badge.initializing { background: #cfe8cf; }
 .badge.completed { background: #9fd39f; }
 .badge.failed { background: #ee9999; }
-.badge.stopped, .badge.stopping, .badge.interrupted { background: #f8d58a; }
+.badge.completed_with_warnings, .badge.stopped, .badge.stopping, .badge.interrupted { background: #f8d58a; }
 .warnings { border-left: .4rem solid #d97706; }
 .warnings ul { margin: 0; padding-left: 1.2rem; }
 

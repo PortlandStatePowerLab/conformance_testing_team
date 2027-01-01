@@ -124,7 +124,9 @@ def run(args: argparse.Namespace) -> int:
             stop_sent and return_code in {0, -signal.SIGINT, 128 + signal.SIGINT}
         )
         status.update(final_stage)
-        failed = return_code != 0 and not stopped
+        failed = (return_code != 0 or final_stage.get("state") == "failed") and not stopped
+        warned = bool(final_stage.get("state") == "completed_with_warnings"
+                      or status.get("run_warnings") or status.get("recording_warning"))
         final_message = final_stage.get("message")
         if failed:
             # A crash may leave the last active stage on disk. Do not present
@@ -142,10 +144,11 @@ def run(args: argparse.Namespace) -> int:
                     f"Runner exited with code {return_code}; see {log_path}"
                 )
         status.update(
-            state="stopped" if stopped else "completed" if return_code == 0 else "failed",
+            state=("stopped" if stopped else "failed" if failed else
+                   "completed_with_warnings" if warned else "completed"),
             finished_at=datetime.now(PACIFIC).isoformat(), return_code=return_code,
             remaining_seconds=0 if return_code == 0 or stopped else status.get("remaining_seconds"),
-            message=(final_message or (
+            message=("Test completed with warnings." if warned and not stopped and not failed else final_message or (
                 "Test stopped safely; plots and automatic publishing were skipped."
                 if stopped
                 else "Test complete; shutdown and final report generation finished."
@@ -159,7 +162,7 @@ def run(args: argparse.Namespace) -> int:
             error=f"{type(exc).__name__}: {exc}", return_code=return_code,
         )
     atomic_json(status_path, status)
-    return 0 if status["state"] in {"completed", "stopped"} else 1
+    return 0 if status["state"] in {"completed", "completed_with_warnings", "stopped"} else 1
 
 
 def main() -> int:

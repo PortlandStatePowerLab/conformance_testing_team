@@ -98,7 +98,7 @@ class RecoveryRunnerTests(unittest.TestCase):
 
     def test_recording_error_during_shutdown_reaches_final_stage(self):
         _, _, calls, stages = self.simulate(False, trace_failure="shutdown")
-        self.assertTrue(any(call.args[:2] == ("run_finished", "completed") for call in calls))
+        self.assertTrue(any(call.args[:2] == ("run_finished", "completed_with_warnings") for call in calls))
         self.assertNotIn("recording_warning", stages[0].kwargs)
         self.assertIn("trace write failed", stages[-1].kwargs["recording_warning"])
 
@@ -106,10 +106,10 @@ class RecoveryRunnerTests(unittest.TestCase):
         baseline = self.simulate(True, command_result="ok")
         launched, finished, calls, stages = self.simulate(True, command_result="ok", trace_failure="queue_full")
         self.assertEqual((launched, finished), baseline[:2])
-        self.assertTrue(any(call.args[:2] == ("run_finished", "completed") for call in calls))
+        self.assertTrue(any(call.args[:2] == ("run_finished", "completed_with_warnings") for call in calls))
         first = next(i for i, stage in enumerate(stages) if "recording_warning" in stage.kwargs)
         self.assertEqual(stages[first].args[0], "running")
-        self.assertEqual(stages[-1].args[0], "generating_outputs")
+        self.assertEqual(stages[-1].args[0], "completed_with_warnings")
         for stage in stages[first:]:
             self.assertIn("recording queue full", stage.kwargs["recording_warning"])
         self.assertTrue(any(stage.kwargs.get("cta_status") == "Load Up acknowledged" for stage in stages))

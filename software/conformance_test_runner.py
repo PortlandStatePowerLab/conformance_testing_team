@@ -69,6 +69,7 @@ from software.runtime.power_csv_reader import PowerCsvReader
 
 from software.helpers.pacific_time import pacific_filename_timestamp, pacific_timestamp
 from software.runtime import fhr_cycle
+from software.reporting.ge_performance import assess_ge
 from software.station.equipment_metadata import FHR_ELEMENT_RELEASE_FIELD, fhr_release_on_element_cut_out
 from software.station.station_identity import station_results_directory
 
@@ -1211,6 +1212,9 @@ def run_hardware_test(
     failure_error: str | None = None
 
     ge_scheduled = False
+    ge_samples = []
+    ge_end = None
+    run_warnings = []
     sample_dir = tempfile.TemporaryDirectory() if automatic_fhr else None
     sample_path = Path(sample_dir.name) / "power.json" if sample_dir else None
     outside_comm_mode = controller_outside_comm_mode(events, args.disable_outside_communication_heartbeat)
@@ -1733,6 +1737,9 @@ def run_hardware_test(
                 sample = fhr_cycle.read_sample(sample_path)
                 now = time.monotonic()
                 mode = sample["mode"] if sample and 0 <= now - sample["at"] <= fhr_cycle.MAX_SAMPLE_GAP else "unavailable"
+                if (ge_scheduled and sample and sample["at"] >= fhr_hour_deadline - 5
+                        and (not ge_samples or sample["at"] != ge_samples[-1]["at"])):
+                    ge_samples.append(sample)
                 if mode != last_mode:
                     logger.record("fhr_heating", mode, details={"current_rms": sample["current"] if sample else None})
                     last_mode = mode
@@ -1784,6 +1791,7 @@ def run_hardware_test(
                     if auto_final or auto_closed >= fhr_hour_deadline:
                         logger.record("dependent_test_end", "triggered", details={"reason": "fhr_one_hour_end"})
                         if ge_requested:
+                            ge_end = time.time() - (time.monotonic() - auto_closed)
                             ge_wait_until = time.monotonic() + 15
                             continue
                         outcome = "completed"
@@ -1929,9 +1937,7 @@ def run_hardware_test(
                     if fhr_previous_cut_off_f is None:
                         logger.record("water_draw_skipped", "skipped", event_id=fhr_final.event_id,
                                       details={"reason": "previous_cut_off_unknown"})
-                        logger.record("dependent_test_end", "triggered", details={"reason": "fhr_one_hour_end"})
-                        outcome = "completed"
-                        break
+                        raise RuntimeError("FHR final draw requires the previous cutoff temperature")
                     released_draw_ids.add(fhr_final.event_id)
                     logger.record("fhr_one_hour", "final_draw", event_id=fhr_final.event_id,
                                   details={"stop_temp_f": fhr_previous_cut_off_f})
@@ -2125,8 +2131,6 @@ def run_hardware_test(
 
         if sample_dir:
             sample_dir.cleanup()
-        logger.record("run_finished", outcome)
-        logger.close()
         # The recorder can fail while draining the last frames at shutdown.
         recording.check_log()
         if not recording.message and controller is not None:
@@ -2138,6 +2142,20 @@ def run_hardware_test(
             except (OSError, UnicodeError, csv.Error):
                 # A diagnostic read must not change the completed test outcome.
                 pass
+        if ge_scheduled and ge_end is not None:
+            report, ge_warnings = assess_ge(run_directory, math.ceil(epoch), ge_samples, ge_end)
+            run_warnings.extend(ge_warnings)
+            logger.record("ge_performance", "warning" if ge_warnings else "observed",
+                          event_id=fhr_cycle.GE_ID, details=report)
+        if recording.message:
+            run_warnings.append(recording.message)
+        if outcome == "completed" and run_warnings:
+            outcome = "completed_with_warnings"
+        for warning in run_warnings:
+            logger.record("run_warning", "warning", details={"message": warning})
+            print(f"CONFORMANCE_TEST_WARNING {warning}", file=sys.stderr)
+        logger.record("run_finished", outcome)
+        logger.close()
         if outcome == "interrupted":
             publish_stage(
                 "stopped",
@@ -2161,6 +2179,9 @@ def run_hardware_test(
                     run_directory,
                     args.test_name or safe_identifier(args.master_schedule.stem),
                 )
+            if outcome == "completed_with_warnings":
+                publish_stage(outcome, "Test completed with warnings.", run_warnings=run_warnings,
+                              result_directory=str(run_directory))
             if outcome == "failed":
                 publish_stage(
                     "failed",

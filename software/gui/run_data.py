@@ -119,6 +119,8 @@ class RunData:
         self._energy_wh = 0.0
         self._current_mode = None
         self.fhr = {}
+        self.run_warnings = []
+        self.ge_performance = {}
         self._last_power: tuple[float, float] | None = None
         self._tails = {
             name: CsvTail(self.directory / name)
@@ -170,6 +172,10 @@ class RunData:
             self._draw(event_id).update(draw_type="fhr final", credit_only=True,
                                         cut_off_f=details.get("stop_temp_f"),
                                         release={"t": t, "trigger": "fhr_one_hour"})
+        if kind == "run_warning" and details.get("message"):
+            self.run_warnings.append(details["message"])
+        elif kind == "ge_performance":
+            self.ge_performance = details
         if kind == "fhr_heating":
             self.fhr["mode"] = row.get("status")
         elif kind == "fhr_countdown":
@@ -330,7 +336,7 @@ class RunData:
         draws = [self._draw_summary(draw) for draw in sorted(
             self.draws.values(), key=lambda d: d["start"] or d["first_sample"] or math.inf)]
         active = next((d for d in draws if d["start"] is not None and d["end"] is None), None)
-        warnings: list[str] = []
+        warnings = list(self.run_warnings)
         if now is not None and self.run_finished is None:
             if power is None or now - power[0] > POWER_STALE_SECONDS:
                 warnings.append("No valid power reading in the last 150 s")
@@ -348,6 +354,7 @@ class RunData:
         return {
             "run_name": self.directory.name,
             "fhr": dict(self.fhr),
+            "ge_performance": self.ge_performance,
             "test_start": self.test_start,
             "last_data": last_data,
             "elapsed_seconds": elapsed,

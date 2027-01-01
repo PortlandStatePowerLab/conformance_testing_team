@@ -651,6 +651,25 @@ def generate_conformance_report(
     if health:
         sheets.append(("Communication Health", list(HEALTH_COLUMNS),
                        [[row.get(column, "") for column in HEALTH_COLUMNS] for row in health]))
+    performance = []
+    warnings = []
+    outcome = ""
+    for event in _read_csv(directory / "orchestrator_events.csv", required=False):
+        if event.get("event") == "run_finished":
+            outcome = event.get("status", "")
+        if event.get("event") not in {"run_warning", "ge_performance"}:
+            continue
+        try:
+            details = json.loads(event.get("details") or "{}")
+        except json.JSONDecodeError:
+            continue
+        if event["event"] == "ge_performance":
+            performance.extend([[name, value] for name, value in details.items()])
+        elif details.get("message"):
+            warnings.append(["Warning", details["message"]])
+    if performance or warnings:
+        sheets.append(("Grid Emergency" if performance else "Run Warnings", ["Metric", "Value"],
+                       [["Outcome", outcome.replace("_", " ")]] + warnings + performance))
     _write_workbook(destination, sheets)
     return destination
 

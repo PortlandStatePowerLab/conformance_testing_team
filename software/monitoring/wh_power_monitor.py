@@ -302,6 +302,8 @@ def run_monitor(args: argparse.Namespace, stop_event: threading.Event) -> int:
             if args.live_sample:
                 current = measurement.get("current_rms") if measurement is not None else None
                 sample = heating.observe(time.monotonic(), current)
+                sample["epoch"] = time.time()
+                sample["watts"] = measurement.get("real_power") if measurement is not None else None
                 pending = args.live_sample.with_suffix(".tmp")
                 pending.write_text(json.dumps(sample), encoding="utf-8")
                 pending.replace(args.live_sample)

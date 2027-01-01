@@ -72,7 +72,7 @@
 "use strict";
 const POLL_MS = 5000;
 const IDLE_POLL_MS = 15000;
-const TERMINAL = new Set(["completed", "failed", "stopped"]);
+const TERMINAL = new Set(["completed", "completed_with_warnings", "failed", "stopped"]);
 const $ = selector => document.querySelector(selector);
 
 let charts = null;
@@ -98,7 +98,7 @@ function showNoRun(run) {
   const last = $("#last-run");
   last.replaceChildren();
   if (run && TERMINAL.has(run.state) && name) {
-    last.append(`Last test ${name} finished: ${run.state}. `,
+    last.append(`Last test ${name} finished: ${run.state.replaceAll("_", " ")}. `,
       el("a", {href: `/data?run=${encodeURIComponent(name)}`, text: "Open it on the Data page"}));
   }
   runId = null;

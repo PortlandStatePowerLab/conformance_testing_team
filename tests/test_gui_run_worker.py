@@ -28,7 +28,7 @@ class GuiRunWorkerTests(unittest.TestCase):
             with patch("software.gui.gui_run_worker.subprocess.Popen", return_value=process):
                 self.assertEqual(run(args), 0)
             status = json.loads((root / "status.json").read_text())
-            self.assertEqual(status["state"], "completed")
+            self.assertEqual(status["state"], "completed_with_warnings")
             self.assertEqual(status["recording_warning"], warning)
 
     def test_early_failure_replaces_running_message_with_runner_diagnostic(self):

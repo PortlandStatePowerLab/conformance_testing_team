@@ -24,6 +24,21 @@ def write_csv(path, columns, rows):
 
 
 class ConformanceReportTests(unittest.TestCase):
+    def test_warning_and_ge_sheet(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.create_run(root)
+            write_csv(root / "orchestrator_events.csv", ["event", "status", "details"], [
+                ["ge_performance", "warning", '{"Heating assessment":"Heating restarted"}'],
+                ["run_warning", "warning", '{"message":"Check GE response"}'],
+                ["run_finished", "completed_with_warnings", "{}"],
+            ])
+            with zipfile.ZipFile(generate_conformance_report(root)) as book:
+                self.assertIn(b"Grid Emergency", book.read("xl/workbook.xml"))
+                sheet = b"".join(book.read(n) for n in book.namelist() if n.startswith("xl/worksheets/"))
+                for value in (b"completed with warnings", b"Check GE response", b"Heating restarted"):
+                    self.assertIn(value, sheet)
+
     def create_run(self, directory):
         write_csv(
             directory / "cta_events.csv",
