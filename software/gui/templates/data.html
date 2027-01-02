@@ -18,6 +18,7 @@
   <section class="card">
     <div class="chart-toolbar">
       <h1>Saved test runs <span id="station" class="muted"></span></h1>
+      <label>Year <select id="year" disabled></select></label>
       <input id="filter" type="search" placeholder="Filter by name" aria-label="Filter runs by name">
     </div>
     <p id="runs-message" class="muted">Loading runs…</p>
@@ -89,16 +90,18 @@ const $ = selector => document.querySelector(selector);
 let runs = [];
 let charts = null;
 let selected = null;
+let year = new URLSearchParams(location.search).get("year");
+let available = true;
 
 function fileUrl(run, name) {
-  return `/api/results/${encodeURIComponent(run)}/files/${encodeURIComponent(name)}`;
+  return `/api/results/${encodeURIComponent(run)}/files/${encodeURIComponent(name)}?year=${year}`;
 }
 
 function renderRuns() {
   const filter = $("#filter").value.trim().toLowerCase();
   const visible = runs.filter(run => run.name.toLowerCase().includes(filter));
   $("#runs-message").textContent = runs.length === 0
-    ? "No saved runs on this station yet."
+    ? (available ? "No saved runs for this year." : "This archive is unavailable on this station.")
     : visible.length === 0 ? "No runs match the filter." : "";
   $("#runs").replaceChildren(...visible.map(run => {
     const row = el("tr", {class: `selectable${run.name === selected ? " selected" : ""}`},
@@ -114,8 +117,16 @@ function renderRuns() {
 
 async function loadRuns() {
   try {
-    const response = await fetch("/api/results", {cache: "no-store"});
+    const url = year ? `/api/results?year=${encodeURIComponent(year)}` : "/api/results";
+    const response = await fetch(url, {cache: "no-store"});
+    if (!response.ok) throw new Error(response.statusText);
     const body = await response.json();
+    year = String(body.year);
+    available = body.available;
+    $("#year").replaceChildren(...body.years.map(y =>
+      new Option(y === body.active_year ? `${y} (Active)` : String(y), String(y))));
+    $("#year").value = year;
+    $("#year").disabled = false;
     runs = body.runs;
     $("#station").textContent = body.station_directory ? `(${body.station_directory})` : "";
   } catch (_) {
@@ -141,14 +152,14 @@ function renderFiles(name, files) {
 async function openRun(name) {
   selected = name;
   renderRuns();
-  history.replaceState(null, "", `/data?run=${encodeURIComponent(name)}`);
+  history.replaceState(null, "", `/data?year=${year}&run=${encodeURIComponent(name)}`);
   $("#run").hidden = false;
   $("#run-name").textContent = name;
   $("#run-loading").hidden = false;
   if (!charts) charts = new RunCharts($("#charts"));
   let body;
   try {
-    const response = await fetch(`/api/results/${encodeURIComponent(name)}/data`, {cache: "no-store"});
+    const response = await fetch(`/api/results/${encodeURIComponent(name)}/data?year=${year}`, {cache: "no-store"});
     if (!response.ok) throw new Error((await response.json()).error || response.statusText);
     body = await response.json();
   } catch (error) {
@@ -180,12 +191,13 @@ async function openRun(name) {
   renderFiles(name, body.files);
 }
 
+$("#year").onchange = () => location.assign(`/data?year=${$("#year").value}`);
 $("#filter").oninput = renderRuns;
 $("#reset-zoom").onclick = () => charts && charts.resetZoom();
 setupNav($("#nav"));
 loadRuns().then(() => {
   const requested = new URLSearchParams(location.search).get("run");
-  if (requested) openRun(requested);
+  if (requested && runs.some(run => run.name === requested)) openRun(requested);
 });
 </script>
 </body>

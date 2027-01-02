@@ -177,7 +177,7 @@ class ResultsEndpointTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         root = Path(self.temporary.name)
-        self.results_root = root / "conformance_runs"
+        self.results_root = root / "conformance_runs_2027"
         self.station = self.results_root / "WH-2"
         self.gui_runs = root / "gui_runs"
         self.older = self.make_run("FHR_2026_11_19_090000_PST", "2026-11-19T09:00:00.000-08:00", draws=1)
@@ -211,6 +211,25 @@ class ResultsEndpointTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(content_type.startswith("text/html"))
         self.assertIn(b"/api/results", body)
+
+    def test_result_year_is_scoped_to_each_request(self):
+        archive = self.results_root.parent / "conformance_runs" / "WH-2" / self.newer.name
+        with self.server() as server:
+            self.assertEqual(server.get_json("/api/results")[1]["year"], 2027)
+            self.assertEqual(server.get_json("/api/results?year=2026")[1]["runs"], [])
+            archive.mkdir(parents=True)
+            (archive / "power.csv").write_bytes((self.newer / "power.csv").read_bytes())
+            (archive / "temperature_power_water.png").write_bytes(b"archive")
+            body = server.get_json("/api/results?year=2026")[1]
+            self.assertEqual(body["years"], [2027, 2026])
+            self.assertEqual([r["name"] for r in body["runs"]], [self.newer.name])
+            base = f"/api/results/{self.newer.name}"
+            self.assertEqual(server.get(base + "/data?year=2026")[0], 200)
+            image = base + "/files/temperature_power_water.png"
+            self.assertEqual(server.get(image + "?year=2026")[2], b"archive")
+            self.assertEqual(server.get(image)[2], b"\x89PNG fake")
+            for query in ("year=2025", "year=..", "year=2026&year=2027"):
+                self.assertEqual(server.get(image + "?" + query)[0], 400)
 
     def test_lists_this_stations_runs_newest_first(self):
         with self.server() as server:

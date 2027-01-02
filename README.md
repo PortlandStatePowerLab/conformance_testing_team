@@ -422,8 +422,11 @@ the CTA port, I2C bus, or valve.
   with event markers. Drag to zoom; double-click to reset. When the test ends,
   the page links to that run on the Data page.
 * **Data** (`/data`) lists this station's saved runs
-  (`saved_data/conformance_runs/WH-<n>/`) newest first, with a name filter.
-  Opening a run (linkable as `/data?run=<run name>`) shows the same charts and
+  (`saved_data/conformance_runs_2027/WH-<n>/`) newest first, with a name filter.
+  The year selector defaults to 2027. Choose 2026 to browse the read-only
+  archive in `saved_data/conformance_runs/`. Selecting a year affects only
+  browsing and downloads. A missing archive leaves other years available.
+  Opening a run (linkable as `/data?year=2027&run=<run name>`) shows the same charts and
   statistics, its water draws (including FHR release triggers and the outlet
   temperature check), its PNG plots, and downloads for its CSV files and
   `conformance_test_report.xlsx`.
@@ -499,7 +502,7 @@ python3 software/conformance_test_runner.py \
 
 Each hardware run detects `WH-station1` through `WH-station4` from the Pi
 hostname and creates a unique directory under
-`saved_data/conformance_runs/WH-n/`, where `n` is the station number. It
+`saved_data/conformance_runs_2027/WH-n/`, where `n` is the station number. It
 contains the archived master and generated
 CTA schedules, controller event and commodity CSVs, power data, water-draw CSVs,
 orchestrator events, process logs, and a human-readable
@@ -524,23 +527,36 @@ starts at completion. A delayed Advanced Load Up check cannot replace the
 original SET outcome. Older recordings without identified outcomes use
 acknowledgements and action order, which can merge consecutive commands.
 
-The `saved_data/conformance_runs/` directory is its own Git repository. After
-final reports and plots are generated, a hardware run commits only its
+Each Pi needs an independent clone of
+`PortlandStatePowerLab/jeff_conformance_test_saved_data_2027` in
+`saved_data/conformance_runs_2027/`. The software repository ignores these
+nested clones. Before starting hardware and again before publishing, the
+runner checks the repository root, current branch (`main`), and both fetch
+and push URLs for `origin` (standard GitHub SSH or HTTPS). These local checks
+do not test network connectivity or credentials. A custom `--results-root`
+is used for both saving and publishing and must pass the same checks.
+
+After generating final reports and plots, a hardware run commits only its
 `WH-n/<run-directory>` inside that repository and publishes it to that
 repository's `origin/main`. The publisher verifies the nested repository root,
 pulls with rebase before each push, and retries concurrent station pushes up to
 five times. Git authentication is noninteractive; if a pull, rebase,
 authentication, or push fails, the test result remains saved and committed
-locally for a later synchronization. Pass `--no-publish-results` to keep a run
-local intentionally.
+locally for a later synchronization. The GUI reports publishing failures
+as warnings. Pass `--no-publish-results` to skip Git checks and keep a run local.
+
+For an annual rollover, clone the new year's repository on each Pi, add its
+folder to `RESULTS_REPOSITORIES` in `software/results_config.py`, and update
+`ACTIVE_RESULTS_YEAR`. Restart the GUI between tests. Existing archives are
+read locally and receive no automatic pulls or pushes.
 
 Regenerate the workbook for an existing run with:
 
 ```bash
-make report RUN_DIRECTORY=saved_data/conformance_runs/WH-1/SCHEDULE_NAME_YYYY_MM_DD_HHMMSS_PDT
+make report RUN_DIRECTORY=saved_data/conformance_runs_2027/WH-1/SCHEDULE_NAME_YYYY_MM_DD_HHMMSS_PDT
 ```
 If the hostname does not identify a configured station, the run falls back to
-`saved_data/conformance_runs/`.
+`saved_data/conformance_runs_2027/`.
 Automatic run-directory names and all human-readable recorded timestamps use
 Pacific civil time. ISO-8601 fields include `-07:00` during PDT or `-08:00`
 during PST; directory and automatic file names include the `PDT` or `PST`

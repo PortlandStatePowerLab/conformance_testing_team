@@ -1,4 +1,5 @@
 import json
+import subprocess
 import argparse
 import io
 import tempfile
@@ -20,6 +21,7 @@ from software.conformance_test_runner import (
     clock_text,
     generate_final_outputs,
     publish_run_results,
+    verify_results_repository,
     progress_fields,
     progress_text,
     prepare_master_schedule,
@@ -335,10 +337,35 @@ class ConformanceTestRunnerTests(unittest.TestCase):
             build_parser().parse_args(["--no-publish-results"]).no_publish_results
         )
 
+    def test_results_repository_preflight(self):
+        from software.results_config import ACTIVE_REMOTE, DEFAULT_RESULTS_ROOT
+        self.assertEqual(build_parser().parse_args([]).results_root, DEFAULT_RESULTS_ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def git(*args):
+                subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+            git("init", "-b", "main")
+            git("remote", "add", "origin", f"git@github.com:{ACTIVE_REMOTE}.git")
+            verify_results_repository(root)
+            nested = root / "nested"
+            nested.mkdir()
+            with self.assertRaisesRegex(RuntimeError, "independent"):
+                verify_results_repository(nested)
+            git("remote", "set-url", "--push", "origin", "https://github.com/other/archive.git")
+            with self.assertRaisesRegex(RuntimeError, "fetch and push"):
+                verify_results_repository(root)
+            git("remote", "set-url", "--push", "origin", f"https://github.com/{ACTIVE_REMOTE}")
+            verify_results_repository(root)
+            git("remote", "set-url", "origin", "git@github.com:other/archive.git")
+            with self.assertRaisesRegex(RuntimeError, "fetch and push"):
+                verify_results_repository(root)
+
     @patch("software.station.station_identity.socket.gethostname", return_value="WH-station4")
     @patch("software.conformance_test_runner._run_git")
+    @patch("software.conformance_test_runner.verify_results_repository")
     def test_publish_commits_only_station_run_then_rebases_and_pushes(
-        self, run_git, _hostname
+        self, verify, run_git, _hostname
     ):
         run_git.return_value = SimpleNamespace(
             returncode=0, stdout="/repository", stderr=""
@@ -353,11 +380,11 @@ class ConformanceTestRunnerTests(unittest.TestCase):
         )
 
         self.assertTrue(published)
+        verify.assert_called_once_with(repository.resolve(), "origin", "main")
         pathspec = "WH-4/test_123"
         self.assertEqual(
             [call.args[1] for call in run_git.call_args_list],
             [
-                ["rev-parse", "--show-toplevel"],
                 ["add", "--", pathspec],
                 [
                     "commit", "--only", "-m",
@@ -370,11 +397,12 @@ class ConformanceTestRunnerTests(unittest.TestCase):
 
     @patch("software.station.station_identity.socket.gethostname", return_value="WH-station2")
     @patch("software.conformance_test_runner._run_git")
-    def test_publish_retries_push_after_refreshing_remote(self, run_git, _hostname):
+    @patch("software.conformance_test_runner.verify_results_repository")
+    def test_publish_retries_push_after_refreshing_remote(self, _verify, run_git, _hostname):
         success = SimpleNamespace(returncode=0, stdout="/repository", stderr="")
         rejected = SimpleNamespace(returncode=1, stdout="", stderr="rejected")
         run_git.side_effect = [
-            success, success, success, success, rejected, success, success
+            success, success, success, rejected, success, success
         ]
 
         published = publish_run_results(
@@ -386,7 +414,7 @@ class ConformanceTestRunnerTests(unittest.TestCase):
         self.assertTrue(published)
         self.assertEqual(
             [call.args[1][0] for call in run_git.call_args_list],
-            ["rev-parse", "add", "commit", "pull", "push", "pull", "push"],
+            ["add", "commit", "pull", "push", "pull", "push"],
         )
 
     def test_schedule_summary(self):

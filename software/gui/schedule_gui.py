@@ -30,6 +30,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 
+from software.results_config import ACTIVE_RESULTS_YEAR, DEFAULT_RESULTS_ROOT, RESULTS_REPOSITORIES
+
 try:
     from software.cta.cta_operational_states import EXPECTED_STATES_BY_ACTION
     from software.scheduling.schedule_parser import (
@@ -240,7 +242,7 @@ def request_current_run_stop(run_directory: Path) -> dict[str, Any]:
 def delete_current_stopped_results(
     run_directory: Path,
     *,
-    results_root: Path = SOFTWARE_DIRECTORY.parent / "saved_data" / "conformance_runs",
+    results_root: Path = DEFAULT_RESULTS_ROOT,
 ) -> dict[str, Any]:
     """Delete only the saved result directory for a safely stopped GUI run."""
     pointer = _read_json(run_directory / "current.json")
@@ -643,11 +645,7 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
     run_directory = DEFAULT_RUN_DIRECTORY
     preflight_receipts: dict[str, float] = {}
     live_cache = LiveRunCache()
-    results_root = SOFTWARE_DIRECTORY.parent / "saved_data" / "conformance_runs"
-
-    def _results_directory(self) -> Path:
-        """This station's saved results, as the runner names them (WH-<n>)."""
-        return station_results_directory(self.results_root, self.hostname)
+    results_root = DEFAULT_RESULTS_ROOT
 
     def _record_http_activity(self) -> None:
         self.server.last_http_activity = time.monotonic()
@@ -662,13 +660,26 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_results(self, path: str) -> None:
-        results = self._results_directory()
+    def _send_results(self, path: str, query: str) -> None:
+        requested = parse_qs(query, keep_blank_values=True).get("year", [str(ACTIVE_RESULTS_YEAR)])
+        years = {str(year): year for year in RESULTS_REPOSITORIES}
+        if len(requested) != 1 or requested[0] not in years:
+            self._json(HTTPStatus.BAD_REQUEST, {"error": "Unknown results year"})
+            return
+        year = years[requested[0]]
+        root = self.results_root
+        if year != ACTIVE_RESULTS_YEAR:
+            root = root.parent / RESULTS_REPOSITORIES[year]
+        results = station_results_directory(root, self.hostname)
         if path == "/api/results":
             run = current_run(self.run_directory)
             active = run.get("result_directory") if run and run.get("state") in ACTIVE_RUN_STATES else None
             self._json(HTTPStatus.OK, {
                 "station_directory": results.name,
+                "year": year,
+                "active_year": ACTIVE_RESULTS_YEAR,
+                "years": sorted(RESULTS_REPOSITORIES, reverse=True),
+                "available": root.is_dir(),
                 "runs": list_runs(results, exclude=Path(active) if active else None),
             })
             return
@@ -833,7 +844,7 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
             self._send_bytes(HTTPStatus.OK, PAGE_PATHS[url.path].read_bytes(), "text/html; charset=utf-8")
             return
         if url.path == "/api/results" or url.path.startswith("/api/results/"):
-            self._send_results(url.path)
+            self._send_results(url.path, url.query)
             return
         if self.path == "/":
             body = self.editor_path.read_bytes()

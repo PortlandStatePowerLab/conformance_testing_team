@@ -23,6 +23,8 @@ from typing import IO, Any, Iterator
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from software.results_config import ACTIVE_REMOTE, DEFAULT_RESULTS_ROOT
+
 try:
     from software.cta.cta_operational_states import CUT_IN_STATES_BY_ACTION
     from software.reporting.conformance_report import RecordingWarning, generate_conformance_report
@@ -79,7 +81,6 @@ CONFORMANCE_REPOSITORY = SOFTWARE_DIRECTORY.parent
 ROOT_DIRECTORY = CONFORMANCE_REPOSITORY.parent
 DEFAULT_MASTER_SCHEDULE = SOFTWARE_DIRECTORY / "schedules" / "conformance_test_schedule_main.xlsx"
 DEFAULT_CANONICAL_SCHEDULE = SOFTWARE_DIRECTORY / "schedules" / "conformance_test_schedule.csv"
-DEFAULT_RESULTS_ROOT = CONFORMANCE_REPOSITORY / "saved_data" / "conformance_runs"
 DEFAULT_EQUIPMENT_DIRECTORY = CONFORMANCE_REPOSITORY / "saved_data" / "private" / "equipment"
 DEFAULT_CALIBRATION_DIRECTORY = CONFORMANCE_REPOSITORY / "saved_data" / "calibration"
 DEFAULT_CTA_DIRECTORY = ROOT_DIRECTORY / "cta_2045_controller" / "dcs" / "controller"
@@ -248,6 +249,28 @@ def _run_git(
     )
 
 
+def verify_results_repository(repository: Path, remote: str = "origin", branch: str = "main") -> None:
+    """Check local configuration without contacting GitHub or exposing credentials."""
+    def read_git(*arguments: str) -> str:
+        result = _run_git(repository, list(arguments))
+        if result.returncode:
+            raise RuntimeError(f"Cannot verify Git {arguments[0]} in {repository}")
+        return result.stdout.strip()
+
+    if Path(read_git("rev-parse", "--show-toplevel")).resolve() != repository.resolve():
+        raise RuntimeError(f"{repository} must be an independent results repository")
+    if read_git("branch", "--show-current") != branch:
+        raise RuntimeError(f"Check out {branch} in {repository} before running a test")
+    expected = {
+        prefix + ACTIVE_REMOTE.lower()
+        for prefix in ("git@github.com:", "ssh://git@github.com/", "https://github.com/")
+    }
+    for options in ([], ["--push"]):
+        url = read_git("remote", "get-url", *options, "--all", remote)
+        if url.lower().rstrip("/").removesuffix(".git") not in expected:
+            raise RuntimeError(f"Expected {remote} to fetch and push only github.com/{ACTIVE_REMOTE}")
+
+
 def publish_run_results(
     run_directory: Path,
     test_name: str,
@@ -271,14 +294,7 @@ def publish_run_results(
 
     pathspec = run_path.as_posix()
     try:
-        top_level = _run_git(repository, ["rev-parse", "--show-toplevel"])
-        if top_level.returncode != 0:
-            raise RuntimeError(top_level.stderr.strip() or top_level.stdout.strip())
-        resolved_top_level = Path(top_level.stdout.strip()).resolve()
-        if resolved_top_level != repository:
-            raise RuntimeError(
-                f"{repository} is not the root of the conformance-runs Git repository"
-            )
+        verify_results_repository(repository, remote, branch)
 
         added = _run_git(repository, ["add", "--", pathspec])
         if added.returncode != 0:
@@ -1151,6 +1167,9 @@ def run_hardware_test(
         raise ValueError("prestart-seconds must be nonnegative")
     if args.sensor_configuration is not None:
         load_sensor_configuration(args.sensor_configuration)
+
+    if not args.no_publish_results:
+        verify_results_repository(args.results_root)
 
     run_directory = _create_run_directory(
         station_results_directory(args.results_root),
@@ -2230,10 +2249,15 @@ def run_hardware_test(
                     "Reports generated; publishing this run to GitHub.",
                     result_directory=str(run_directory),
                 )
-                publish_run_results(
+                if not publish_run_results(
                     run_directory,
                     args.test_name or safe_identifier(args.master_schedule.stem),
-                )
+                    repository=args.results_root,
+                ):
+                    warning = "GitHub publishing failed. Results remain local. Check the runner log."
+                    run_warnings.append(warning)
+                    if outcome == "completed":
+                        outcome = "completed_with_warnings"
             if outcome == "completed_with_warnings":
                 publish_stage(outcome, "Test completed with warnings.", run_warnings=run_warnings,
                               result_directory=str(run_directory))
@@ -2242,6 +2266,7 @@ def run_hardware_test(
                     "failed",
                     "Test failed.",
                     error=failure_error,
+                    run_warnings=run_warnings,
                     communication_warnings=_cta_communication_warnings(run_directory),
                     result_directory=str(run_directory),
                 )

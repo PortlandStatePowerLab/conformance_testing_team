@@ -14,7 +14,7 @@ from software.scheduling.schedule_parser import load_schedule
 
 
 class RecoveryRunnerTests(unittest.TestCase):
-    def simulate(self, heats, command_result=None, trace_failure=None):
+    def simulate(self, heats, command_result=None, trace_failure=None, publish=False):
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
             root = Path(directory)
             source = root / "schedule.csv"
@@ -35,7 +35,8 @@ class RecoveryRunnerTests(unittest.TestCase):
             args.cta_schedule = root / "generated.csv"
             args.cta_controller_dir = root
             args.sensor_configuration = None
-            args.no_publish_results = True
+            args.no_publish_results = not publish
+            args.results_root = root
             clock = [0.0]
             launched = []
 
@@ -93,8 +94,21 @@ class RecoveryRunnerTests(unittest.TestCase):
             mock("stop_process")
             mock("generate_final_outputs")
             logger = mock("RunEventLogger").return_value
+            verify = mock("verify_results_repository")
+            publisher = mock("publish_run_results", return_value=False)
             runner.run_hardware_test(args, events, canonical_schedule=source)
+            if publish:
+                verify.assert_called_once_with(root)
+                self.assertEqual(publisher.call_args.kwargs["repository"], root)
+            else:
+                verify.assert_not_called()
+                publisher.assert_not_called()
             return launched, clock[0], logger.record.call_args_list, stages.call_args_list
+
+    def test_publish_failure_warns_gui_after_successful_test(self):
+        _, _, _, stages = self.simulate(True, command_result="ok", publish=True)
+        self.assertEqual(stages[-1].args[0], "completed_with_warnings")
+        self.assertIn("GitHub publishing failed", stages[-1].kwargs["run_warnings"][-1])
 
     def test_recording_error_during_shutdown_reaches_final_stage(self):
         _, _, calls, stages = self.simulate(False, trace_failure="shutdown")
