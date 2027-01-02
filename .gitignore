@@ -129,7 +129,7 @@ __pycache__/
 secrets/
 power_diagnostics/
 conformance_runs/
-conformance_runs_2027/
+conformance_runs_*/
 
 # =========================
 # Generated runtime outputs
