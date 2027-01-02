@@ -38,6 +38,7 @@ try:
         DRAW_EXTENDED_SCHEDULE_COLUMNS,
         MAX_DURATION,
         ScheduleEvent,
+        FhrStartConflict,
         ScheduleValidationError,
         load_schedule,
     )
@@ -58,6 +59,7 @@ except ImportError:
         DRAW_EXTENDED_SCHEDULE_COLUMNS,
         MAX_DURATION,
         ScheduleEvent,
+        FhrStartConflict,
         ScheduleValidationError,
         load_schedule,
     )
@@ -549,7 +551,10 @@ def save_schedule(
     directory.mkdir(parents=True, exist_ok=True)
     destination = directory / filename
     if destination.is_file():
-        existing_rows, _ = validate_rows(load_schedule_rows(destination))
+        try:
+            existing_rows, _ = validate_rows(load_schedule_rows(destination))
+        except FhrStartConflict:
+            existing_rows = None  # Allow replacing the old conflict with validated rows.
         if existing_rows == rows:
             return destination, summary
     temporary_path: Path | None = None
@@ -574,7 +579,10 @@ def save_schedule(
 
 
 def load_schedule_rows(path: Path) -> list[dict[str, str]]:
-    load_schedule(path)
+    try:
+        load_schedule(path)
+    except FhrStartConflict:
+        pass  # The editor must be able to display the conflicting rows.
     with path.open("r", encoding="utf-8-sig", newline="") as handle:
         return [dict(row) for row in csv.DictReader(handle)]
 
@@ -860,7 +868,12 @@ class ScheduleGuiHandler(BaseHTTPRequestHandler):
                 filename = normalize_schedule_name(requested)
                 path = self.schedule_directory / filename
                 rows = load_schedule_rows(path)
-                _, summary = validate_rows(rows)
+                try:
+                    _, summary = validate_rows(rows)
+                except FhrStartConflict as exc:
+                    self._json(HTTPStatus.OK, {"name": filename, "display_name": friendly_schedule_name(filename),
+                                               "rows": rows, "errors": exc.errors})
+                    return
                 self._json(
                     HTTPStatus.OK,
                     {

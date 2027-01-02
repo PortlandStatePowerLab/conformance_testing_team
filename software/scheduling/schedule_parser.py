@@ -391,6 +391,10 @@ def _parse_row(row: dict[str, str], row_number: int) -> ScheduleEvent:
     )
 
 
+class FhrStartConflict(ScheduleValidationError):
+    """An otherwise valid schedule that can be reopened for correction."""
+
+
 def load_schedule(path: Path | str) -> list[ScheduleEvent]:
     """Load and fully validate a master schedule CSV."""
     schedule_path = Path(path)
@@ -629,6 +633,17 @@ def load_schedule(path: Path | str) -> list[ScheduleEvent]:
 
     if errors:
         raise ScheduleValidationError(errors)
+    startup = [
+        e for e in enabled_events
+        if e.fhr_enabled and e.event_type == "cta" and e.action in CUT_IN_STATES_BY_ACTION
+        and not e.dependent_end and e.offset_seconds == 0
+    ]
+    if len(startup) > 1:
+        names = ", ".join(e.action.replace("_", " ").title() for e in startup)
+        raise FhrStartConflict([
+            f"FHR schedule conflict at 00:00:00 ({names}). Keep only one startup command. "
+            "Set the command for the first Temp Drop to TBD."
+        ])
     return enabled_events
 
 

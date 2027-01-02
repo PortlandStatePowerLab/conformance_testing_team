@@ -663,6 +663,14 @@ document.querySelector("#load").onclick = async () => {
     if (!response.ok) throw result;
     document.querySelector("#name").value = result.display_name;
     loadRows(result.rows);
+    if (result.errors) {
+      validatedSignature = savedSignature = null;
+      validatedSummary = savedSummary = null;
+      resetPreflightDisplay();
+      updateWorkflowState();
+      show(result, false);
+      return;
+    }
     savedFilename = result.name;
     const signature = draftSignature();
     validatedSignature = signature;

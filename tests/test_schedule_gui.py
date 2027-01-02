@@ -258,6 +258,21 @@ class ScheduleGuiTests(unittest.TestCase):
         self.assertEqual([draw.dependent_end for draw in draws], [False, True, True])
         self.assertTrue(summary["dependent_end"])
 
+    def test_fhr_start_conflict_can_be_reopened_and_corrected(self):
+        source = REPOSITORY_ROOT / "software/gui/gui_schedules/FHR-Shed-at-first-draw.csv"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fhr_cpe.csv"
+            path.write_text(source.read_text().replace("shed", "critical_peak")
+                            .replace("critical_peak_1,TBD", "critical_peak_1,00:00:00"))
+            with self.assertRaisesRegex(ScheduleValidationError, "Run Normal, Critical Peak.*TBD"):
+                load_schedule(path)
+            rows = load_schedule_rows(path)
+            with self.assertRaisesRegex(ScheduleValidationError, "FHR schedule conflict"):
+                save_schedule(path.parent, path.stem, rows)
+            rows[1]["time_after_start"] = "TBD"
+            save_schedule(path.parent, path.stem, rows)
+            self.assertTrue(next(e for e in load_schedule(path) if e.action == "critical_peak").dependent_end)
+
     def test_first_draw_command_survives_editor_round_trip(self):
         path = REPOSITORY_ROOT / "software/gui/gui_schedules/FHR-Shed-at-first-draw.csv"
         with tempfile.TemporaryDirectory() as directory:
